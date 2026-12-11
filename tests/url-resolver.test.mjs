@@ -138,3 +138,95 @@ test('fetchAndInspectUrl resolves GitHub URL and parses remote payload via custo
     assert.equal(result.name, '测试世界书');
     assert.equal(result.summary.entryCount, 1);
 });
+
+test('normalizeResourceUrl mirrors GitHub Releases & LFS URLs and preserves directUrl', () => {
+    const rel = normalizeResourceUrl('https://github.com/user/repo/releases/download/v2.0/Alice.png', {
+        githubMirrorPrefix: 'https://ghfast.top/',
+    });
+    assert.equal(rel.directUrl, 'https://github.com/user/repo/releases/download/v2.0/Alice.png');
+    assert.equal(rel.resolvedUrl, 'https://ghfast.top/https://github.com/user/repo/releases/download/v2.0/Alice.png');
+    assert.equal(rel.mirrorApplied, true);
+
+    const lfs = normalizeResourceUrl('https://media.githubusercontent.com/media/user/repo/main/Alice.png', {
+        githubMirrorPrefix: 'https://mirror.example/{url}',
+    });
+    assert.equal(lfs.resolvedUrl, 'https://mirror.example/https://media.githubusercontent.com/media/user/repo/main/Alice.png');
+});
+
+test('fetchAndInspectUrl falls back from failed mirror to directUrl, then host /proxy, and handles Git LFS pointers', async () => {
+    const pngBytes = encodePngCharacterCard(MINIMAL_1X1_PNG, {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: { name: '蕾娜', first_mes: '你好', character_version: '3.0' },
+    });
+
+    // 1. Mirror fails (HTTP 502 / body error) -> falls back to directUrl
+    const seen1 = [];
+    const res1 = await fetchAndInspectUrl('https://github.com/u/r/blob/main/Lena.png', {
+        githubMirrorPrefix: 'https://mirror.invalid/',
+        allowHostProxy: false,
+        fetchImpl: async (url) => {
+            seen1.push(url);
+            if (url.startsWith('https://mirror.invalid/')) {
+                return new Response('Bad Gateway', { status: 502, statusText: 'Bad Gateway' });
+            }
+            return new Response(pngBytes, { status: 200 });
+        },
+    });
+    assert.deepEqual(seen1, [
+        'https://mirror.invalid/https://raw.githubusercontent.com/u/r/main/Lena.png',
+        'https://raw.githubusercontent.com/u/r/main/Lena.png',
+    ]);
+    assert.equal(res1.type, 'character');
+    assert.equal(res1.name, '蕾娜');
+
+    // 2. Direct fetch throws CORS/network error -> falls back to host /proxy/<encoded>
+    const seen2 = [];
+    const res2 = await fetchAndInspectUrl('https://cdn.example.com/cards/Lena.png', {
+        allowHostProxy: true,
+        fetchImpl: async (url) => {
+            seen2.push(url);
+            if (!url.startsWith('/proxy/')) {
+                throw new TypeError('Failed to fetch');
+            }
+            return new Response(pngBytes, { status: 200 });
+        },
+    });
+    assert.deepEqual(seen2, [
+        'https://cdn.example.com/cards/Lena.png',
+        `/proxy/${encodeURIComponent('https://cdn.example.com/cards/Lena.png')}`,
+    ]);
+    assert.equal(res2.name, '蕾娜');
+
+    // 3. Git LFS pointer on raw.githubusercontent.com -> automatically resolves media.githubusercontent.com/media/...
+    const seen3 = [];
+    const res3 = await fetchAndInspectUrl('https://github.com/u/r/blob/main/HugeCard.png', {
+        allowHostProxy: false,
+        fetchImpl: async (url) => {
+            seen3.push(url);
+            if (url === 'https://raw.githubusercontent.com/u/r/main/HugeCard.png') {
+                return new Response('version https://git-lfs.github.com/spec/v1\noid sha256:abcdef0123456789\nsize 8451234\n', { status: 200 });
+            }
+            return new Response(pngBytes, { status: 200 });
+        },
+    });
+    assert.deepEqual(seen3, [
+        'https://raw.githubusercontent.com/u/r/main/HugeCard.png',
+        'https://media.githubusercontent.com/media/u/r/main/HugeCard.png',
+    ]);
+    assert.equal(res3.name, '蕾娜');
+
+    // 4. Diagnostic error surfaces both direct error and host /proxy failure
+    await assert.rejects(
+        () => fetchAndInspectUrl('https://cdn.example.com/cards/Broken.png', {
+            allowHostProxy: true,
+            fetchImpl: async (url) => {
+                if (url.startsWith('/proxy/')) {
+                    return new Response('Not Found', { status: 404 });
+                }
+                throw new TypeError('Failed to fetch');
+            },
+        }),
+        /直连: Failed to fetch；宿主 \/proxy 代理返回 HTTP 404/
+    );
+});

@@ -57,13 +57,13 @@ export class ResourceHubWorkspace {
     constructor({
         getContext,
         store,
-        fetchImpl = globalThis.fetch,
+        fetchImpl = null,
         onNotify = null,
         onStateChange = null,
     }) {
         this.getContext = getContext;
         this.store = store;
-        this.fetchImpl = fetchImpl;
+        this._customFetchImpl = fetchImpl;
         this.onNotify = onNotify;
         this.onStateChange = onStateChange;
 
@@ -89,10 +89,21 @@ export class ResourceHubWorkspace {
         this.dataEditor = new ResourceDataEditor({
             getContext: this.getContext,
             store: this.store,
-            fetchImpl: this.fetchImpl,
+            fetchImpl: this._customFetchImpl,
             onNotify: (level, msg) => this.notify(level, msg),
             onSaved: () => this.refreshCatalog(),
         });
+    }
+
+    get fetchImpl() {
+        return this._customFetchImpl || globalThis.fetch;
+    }
+
+    set fetchImpl(fn) {
+        this._customFetchImpl = fn || null;
+        if (this.dataEditor) {
+            this.dataEditor.fetchImpl = this._customFetchImpl;
+        }
     }
 
     notify(level, message) {
@@ -361,7 +372,7 @@ export class ResourceHubWorkspace {
 
         let checked = 0;
         let foundUpdates = 0;
-        let failed = 0;
+        const failures = [];
 
         for (const item of boundList) {
             try {
@@ -389,8 +400,12 @@ export class ResourceHubWorkspace {
                     lastCheckedAt: Date.now(),
                     hasUpdate,
                 });
-            } catch {
-                failed++;
+            } catch (err) {
+                console.warn('[ResourceHub] Check update failed:', item.sourceUrl, err);
+                failures.push({
+                    item,
+                    message: err?.message || '未知错误',
+                });
             }
         }
 
@@ -398,10 +413,16 @@ export class ResourceHubWorkspace {
         this.render();
         this.onStateChange?.();
 
-        if (foundUpdates > 0) {
+        const firstFailure = failures[0]
+            ? `${failures[0].item?.name || failures[0].item?.id || '资源'}: ${failures[0].message}`
+            : '';
+
+        if (foundUpdates > 0 && failures.length > 0) {
+            this.notify('warning', `发现 ${foundUpdates} 个可更新；另有 ${failures.length} 个失败（${firstFailure}）`);
+        } else if (foundUpdates > 0) {
             this.notify('success', `检查完成：发现 ${foundUpdates} 个资源有新版本可更新`);
-        } else if (failed > 0) {
-            this.notify('warning', `检查完成：${checked} 个已是最新，${failed} 个链接拉取失败`);
+        } else if (failures.length > 0) {
+            this.notify('warning', `检查完成：${checked} 个已是最新，${failures.length} 个失败（${firstFailure}）`);
         } else {
             this.notify('info', `已检查 ${checked} 个绑定资源，全部为最新版本`);
         }

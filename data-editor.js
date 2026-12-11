@@ -63,13 +63,13 @@ export class ResourceDataEditor {
     constructor({
         getContext,
         store,
-        fetchImpl = globalThis.fetch,
+        fetchImpl = null,
         onNotify = null,
         onSaved = null,
     }) {
         this.getContext = getContext;
         this.store = store;
-        this.fetchImpl = fetchImpl;
+        this._customFetchImpl = fetchImpl;
         this.onNotify = onNotify;
         this.onSaved = onSaved;
 
@@ -86,6 +86,14 @@ export class ResourceDataEditor {
         this.selectedPromptIdx = 0;
         this.selectedWorldKey = null;
         this.isSaving = false;
+    }
+
+    get fetchImpl() {
+        return this._customFetchImpl || globalThis.fetch;
+    }
+
+    set fetchImpl(fn) {
+        this._customFetchImpl = fn || null;
     }
 
     notify(level, msg) {

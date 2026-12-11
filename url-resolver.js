@@ -58,12 +58,78 @@ export function extractResourceUrl(rawInput) {
     return extracted;
 }
 
+const GITHUB_MIRROR_HOSTS = new Set([
+    'raw.githubusercontent.com',
+    'gist.githubusercontent.com',
+    'github.com',
+    'www.github.com',
+    'gist.github.com',
+    'media.githubusercontent.com',
+    'objects.githubusercontent.com',
+]);
+
+function applyGithubMirrorPrefix(targetUrl, githubMirrorPrefix = '') {
+    const mirror = String(githubMirrorPrefix || '').trim();
+    if (!mirror) return targetUrl;
+
+    let parsed;
+    try {
+        parsed = new URL(targetUrl);
+    } catch {
+        return targetUrl;
+    }
+    if (!GITHUB_MIRROR_HOSTS.has(parsed.hostname)) {
+        return targetUrl;
+    }
+
+    if (mirror.includes('{url}')) {
+        return mirror.replace(/\{url\}/g, targetUrl);
+    }
+    const cleanMirror = mirror.replace(/\/+$/, '');
+    if (targetUrl.startsWith(`${cleanMirror}/`) || targetUrl === cleanMirror) {
+        return targetUrl;
+    }
+    return `${cleanMirror}/${targetUrl}`;
+}
+
+function parseGitLfsPointer(text) {
+    if (!text || !text.startsWith('version https://git-lfs.github.com/spec/v1')) {
+        return null;
+    }
+    const oidMatch = text.match(/^oid sha256:([a-f0-9]+)$/m);
+    const sizeMatch = text.match(/^size (\d+)$/m);
+    if (!oidMatch || !sizeMatch) return null;
+    return {
+        oid: oidMatch[1],
+        size: Number(sizeMatch[1]),
+    };
+}
+
+function resolveGitLfsMediaUrl(targetUrl) {
+    let parsed;
+    try {
+        parsed = new URL(targetUrl);
+    } catch {
+        return null;
+    }
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parsed.hostname === 'raw.githubusercontent.com' && parts.length >= 4) {
+        const [owner, repo, branch, ...rest] = parts;
+        return `https://media.githubusercontent.com/media/${owner}/${repo}/${branch}/${rest.join('/')}`;
+    }
+    if ((parsed.hostname === 'github.com' || parsed.hostname === 'www.github.com') && parts.length >= 5 && (parts[2] === 'blob' || parts[2] === 'raw')) {
+        const [owner, repo, , branch, ...rest] = parts;
+        return `https://media.githubusercontent.com/media/${owner}/${repo}/${branch}/${rest.join('/')}`;
+    }
+    return null;
+}
+
 /**
  * 将用户粘贴的链接（支持带中文说明的文本）规范化为可直接下载的 Raw 链接
  * @param {string} rawUrl
  * @param {Object} [options]
  * @param {string} [options.githubMirrorPrefix=''] 可选 GitHub 加速前缀（例如 https://ghfast.top/）
- * @returns {{ originalUrl: string, resolvedUrl: string, displayHost: string, suggestedFilename: string, transformed: boolean }}
+ * @returns {{ originalUrl: string, directUrl: string, resolvedUrl: string, displayHost: string, suggestedFilename: string, transformed: boolean, mirrorApplied: boolean }}
  */
 export function normalizeResourceUrl(rawUrl, { githubMirrorPrefix = '' } = {}) {
     const trimmed = extractResourceUrl(rawUrl);
@@ -79,8 +145,15 @@ export function normalizeResourceUrl(rawUrl, { githubMirrorPrefix = '' } = {}) {
         throw new Error(`仅支持 HTTP / HTTPS 链接，已拒绝协议: ${parsed.protocol}`);
     }
 
-    let resolvedUrl = parsed.toString();
+    let directUrl = parsed.toString();
     let transformed = false;
+
+    // 0. Legacy raw.github.com -> raw.githubusercontent.com
+    if (parsed.hostname === 'raw.github.com') {
+        parsed.hostname = 'raw.githubusercontent.com';
+        directUrl = parsed.toString();
+        transformed = true;
+    }
 
     // 1. GitHub blob / raw -> raw.githubusercontent.com
     if (parsed.hostname === 'github.com' || parsed.hostname === 'www.github.com') {
@@ -88,7 +161,7 @@ export function normalizeResourceUrl(rawUrl, { githubMirrorPrefix = '' } = {}) {
         // /{owner}/{repo}/blob/{branch}/{...path} or /{owner}/{repo}/raw/{branch}/{...path}
         if (parts.length >= 5 && (parts[2] === 'blob' || parts[2] === 'raw')) {
             const [owner, repo, , branch, ...rest] = parts;
-            resolvedUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rest.join('/')}`;
+            directUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rest.join('/')}`;
             transformed = true;
         }
     }
@@ -97,33 +170,32 @@ export function normalizeResourceUrl(rawUrl, { githubMirrorPrefix = '' } = {}) {
     if (parsed.hostname === 'gist.github.com') {
         const parts = parsed.pathname.split('/').filter(Boolean);
         if (parts.length >= 2 && !parts.includes('raw')) {
-            resolvedUrl = `https://gist.githubusercontent.com/${parts[0]}/${parts[1]}/raw`;
+            directUrl = `https://gist.githubusercontent.com/${parts[0]}/${parts[1]}/raw`;
             transformed = true;
         }
     }
 
     // 3. GitLab -> /-/raw/
     if (parsed.pathname.includes('/-/blob/')) {
-        resolvedUrl = parsed.toString().replace('/-/blob/', '/-/raw/');
+        directUrl = parsed.toString().replace('/-/blob/', '/-/raw/');
         transformed = true;
     }
 
     // 4. HuggingFace -> /resolve/
     if ((parsed.hostname === 'huggingface.co' || parsed.hostname.endsWith('.huggingface.co')) && parsed.pathname.includes('/blob/')) {
-        resolvedUrl = parsed.toString().replace('/blob/', '/resolve/');
+        directUrl = parsed.toString().replace('/blob/', '/resolve/');
         transformed = true;
     }
 
-    const finalParsed = new URL(resolvedUrl);
-    const mirror = String(githubMirrorPrefix || '').trim();
-    if (mirror && (finalParsed.hostname === 'raw.githubusercontent.com' || finalParsed.hostname === 'gist.githubusercontent.com')) {
-        const cleanMirror = mirror.replace(/\/+$/, '');
-        resolvedUrl = `${cleanMirror}/${resolvedUrl}`;
+    const directParsed = new URL(directUrl);
+    const resolvedUrl = applyGithubMirrorPrefix(directUrl, githubMirrorPrefix);
+    const mirrorApplied = resolvedUrl !== directUrl;
+    if (mirrorApplied) {
         transformed = true;
     }
 
     // 提取建议文件名（解码 URI）
-    const pathSegments = finalParsed.pathname.split('/').filter(Boolean);
+    const pathSegments = directParsed.pathname.split('/').filter(Boolean);
     let lastSegment = pathSegments.at(-1) || 'resource';
     try {
         lastSegment = decodeURIComponent(lastSegment);
@@ -133,10 +205,12 @@ export function normalizeResourceUrl(rawUrl, { githubMirrorPrefix = '' } = {}) {
 
     return {
         originalUrl: trimmed,
+        directUrl,
         resolvedUrl,
-        displayHost: finalParsed.hostname,
+        displayHost: directParsed.hostname,
         suggestedFilename: lastSegment,
         transformed,
+        mirrorApplied,
     };
 }
 
@@ -240,6 +314,13 @@ export async function inspectResourceBytes(payload, { fileName = '', sourceUrl =
 
     // Case 2: JSON (角色卡 / 预设 / 世界书)
     const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '').trim();
+    const lfsPointer = parseGitLfsPointer(text);
+    if (lfsPointer) {
+        const lfsErr = new Error('该链接返回的是 Git LFS 指针文件而非实际 PNG/JSON 资源');
+        lfsErr.code = 'GIT_LFS_POINTER';
+        lfsErr.lfsPointer = lfsPointer;
+        throw lfsErr;
+    }
     let json;
     try {
         json = JSON.parse(text);
@@ -332,68 +413,178 @@ export async function inspectResourceBytes(payload, { fileName = '', sourceUrl =
     };
 }
 
+async function downloadCandidateBytes(activeFetch, requestUrl, signal = null) {
+    const init = {
+        method: 'GET',
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+    };
+
+    let response;
+    try {
+        response = await activeFetch(requestUrl, init);
+    } catch (err) {
+        if (err?.name === 'AbortError') {
+            throw Object.assign(new Error('请求已取消'), { isAbort: true });
+        }
+        throw Object.assign(new Error(err?.message || '网络请求失败'), { kind: 'network' });
+    }
+
+    if (!response.ok) {
+        throw Object.assign(
+            new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim()),
+            { kind: 'http', status: response.status }
+        );
+    }
+
+    try {
+        const ab = await response.arrayBuffer();
+        return new Uint8Array(ab);
+    } catch (err) {
+        if (err?.name === 'AbortError') {
+            throw Object.assign(new Error('请求已取消'), { isAbort: true });
+        }
+        throw Object.assign(new Error(err?.message || '读取响应数据中断'), { kind: 'body' });
+    }
+}
+
+function buildFetchCandidates(directUrl, resolvedUrl, canTryHostProxy) {
+    const seen = new Set();
+    const candidates = [];
+    const push = (url, meta) => {
+        if (!url || seen.has(url)) return;
+        seen.add(url);
+        candidates.push({ url, ...meta });
+    };
+
+    const hasMirror = resolvedUrl && resolvedUrl !== directUrl;
+    push(resolvedUrl || directUrl, { isProxy: false, isMirror: Boolean(hasMirror), label: hasMirror ? '镜像直连' : '直连' });
+    if (hasMirror) {
+        push(directUrl, { isProxy: false, isMirror: false, label: '原链直连' });
+    }
+    if (canTryHostProxy) {
+        push(`/proxy/${encodeURIComponent(directUrl)}`, { isProxy: true, isMirror: false, label: '宿主代理' });
+        if (hasMirror) {
+            push(`/proxy/${encodeURIComponent(resolvedUrl)}`, { isProxy: true, isMirror: true, label: '宿主代理(镜像)' });
+        }
+    }
+    return candidates;
+}
+
+function formatFetchFailureError(attempts) {
+    const directAttempt = attempts.find(a => !a.isProxy);
+    const proxyAttempt = attempts.find(a => a.isProxy);
+
+    if (directAttempt?.kind === 'body') {
+        const suffix = proxyAttempt ? `；${proxyAttempt.label}: ${proxyAttempt.message}` : '';
+        return new Error(`下载资源失败（可能文件较大或网络中断）: ${directAttempt.message}${suffix}`);
+    }
+
+    if (directAttempt?.kind === 'http' && (!proxyAttempt || proxyAttempt.status === 404)) {
+        return new Error(`远端服务器返回错误: ${directAttempt.message}`);
+    }
+
+    if (directAttempt && proxyAttempt) {
+        if (proxyAttempt.kind === 'http' && proxyAttempt.status === 404) {
+            return new Error(`拉取链接失败（${directAttempt.label}: ${directAttempt.message}；宿主 /proxy 代理返回 HTTP 404，请确认宿主已启用 CORS 代理或使用本地导入）`);
+        }
+        return new Error(`拉取链接失败（${directAttempt.label}: ${directAttempt.message}；${proxyAttempt.label}: ${proxyAttempt.message}）`);
+    }
+
+    const last = attempts.at(-1);
+    if (last?.kind === 'http') {
+        return new Error(`远端服务器返回错误: ${last.message}`);
+    }
+    return new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${last?.message || '未知网络错误'}`);
+}
+
+async function downloadWithFallbacks(directUrl, resolvedUrl, {
+    activeFetch,
+    canTryHostProxy,
+    signal,
+}) {
+    const candidates = buildFetchCandidates(directUrl, resolvedUrl, canTryHostProxy);
+    const attempts = [];
+
+    for (const candidate of candidates) {
+        try {
+            return await downloadCandidateBytes(activeFetch, candidate.url, signal);
+        } catch (err) {
+            if (err?.isAbort) {
+                throw err;
+            }
+            attempts.push({
+                ...candidate,
+                kind: err.kind || 'network',
+                status: err.status || null,
+                message: err.message || '未知错误',
+            });
+        }
+    }
+
+    throw formatFetchFailureError(attempts);
+}
+
 /**
  * 从 URL 拉取并自动识别资源内容
  * @param {string} rawUrl
  * @param {Object} [options]
  * @param {string} [options.githubMirrorPrefix='']
  * @param {Function} [options.fetchImpl]
+ * @param {boolean} [options.allowHostProxy]
  * @param {AbortSignal} [options.signal]
  */
 export async function fetchAndInspectUrl(rawUrl, {
     githubMirrorPrefix = '',
-    fetchImpl = globalThis.fetch,
+    fetchImpl = null,
+    allowHostProxy = null,
     signal = null,
 } = {}) {
-    if (typeof fetchImpl !== 'function') {
+    const activeFetch = fetchImpl || globalThis.fetch;
+    if (typeof activeFetch !== 'function') {
         throw new Error('当前环境缺少 fetch 网络请求支持');
     }
 
     const urlInfo = normalizeResourceUrl(rawUrl, { githubMirrorPrefix });
-    let response;
-    try {
-        response = await fetchImpl(urlInfo.resolvedUrl, {
-            method: 'GET',
-            cache: 'no-store',
-            signal,
-        });
-    } catch (err) {
-        if (err?.name === 'AbortError') {
-            throw new Error('请求已取消');
-        }
-        const canTryHostProxy = typeof window !== 'undefined'
-            && Boolean(globalThis.SillyTavern)
-            && fetchImpl === globalThis.fetch;
-        if (canTryHostProxy) {
-            try {
-                response = await fetchImpl(`/proxy/${encodeURIComponent(urlInfo.resolvedUrl)}`, {
-                    method: 'GET',
-                    cache: 'no-store',
-                    signal,
-                });
-            } catch (proxyErr) {
-                if (proxyErr?.name === 'AbortError') {
-                    throw new Error('请求已取消');
-                }
-                throw new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${err.message}`);
-            }
-        } else {
-            throw new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${err.message}`);
-        }
-    }
+    const canTryHostProxy = typeof allowHostProxy === 'boolean'
+        ? allowHostProxy
+        : (typeof window !== 'undefined' && Boolean(globalThis.SillyTavern) && (!fetchImpl || fetchImpl === globalThis.fetch));
 
-    if (!response.ok) {
-        throw new Error(`远端服务器返回错误: HTTP ${response.status} ${response.statusText || ''}`.trim());
-    }
-
-    const ab = await response.arrayBuffer();
-    const inspection = await inspectResourceBytes(new Uint8Array(ab), {
-        fileName: urlInfo.suggestedFilename,
-        sourceUrl: urlInfo.originalUrl,
+    let bytes = await downloadWithFallbacks(urlInfo.directUrl, urlInfo.resolvedUrl, {
+        activeFetch,
+        canTryHostProxy,
+        signal,
     });
 
-    return {
-        ...inspection,
-        urlInfo,
-    };
+    try {
+        const inspection = await inspectResourceBytes(bytes, {
+            fileName: urlInfo.suggestedFilename,
+            sourceUrl: urlInfo.originalUrl,
+        });
+        return {
+            ...inspection,
+            urlInfo,
+        };
+    } catch (err) {
+        if (err?.code === 'GIT_LFS_POINTER') {
+            const lfsMediaUrl = resolveGitLfsMediaUrl(urlInfo.directUrl);
+            if (lfsMediaUrl && lfsMediaUrl !== urlInfo.directUrl) {
+                const lfsInfo = normalizeResourceUrl(lfsMediaUrl, { githubMirrorPrefix });
+                bytes = await downloadWithFallbacks(lfsInfo.directUrl, lfsInfo.resolvedUrl, {
+                    activeFetch,
+                    canTryHostProxy,
+                    signal,
+                });
+                const inspection = await inspectResourceBytes(bytes, {
+                    fileName: urlInfo.suggestedFilename,
+                    sourceUrl: urlInfo.originalUrl,
+                });
+                return {
+                    ...inspection,
+                    urlInfo,
+                };
+            }
+        }
+        throw err;
+    }
 }

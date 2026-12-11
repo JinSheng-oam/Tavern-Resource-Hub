@@ -119,7 +119,13 @@ export class UpdateEngine {
                 changedFields.push(`酒馆助手脚本 (${localNorm.helperScriptCount} → ${remoteNorm.helperScriptCount})`);
             }
             if (JSON.stringify(localNorm.character_book) !== JSON.stringify(remoteNorm.character_book)) {
-                changedFields.push('内置世界书 (character_book)');
+                const localWbName = String(localNorm.extensions.world || localNorm.character_book?.name || '').trim();
+                const remoteWbName = String(remoteNorm.character_book?.name || '').trim();
+                if (localWbName && remoteWbName && localWbName !== remoteWbName) {
+                    changedFields.push(`内置世界书 (${localWbName} → ${remoteWbName})`);
+                } else {
+                    changedFields.push('内置世界书 (character_book)');
+                }
             }
             if (localHash !== remoteHash && changedFields.length === 0) {
                 changedFields.push('其他配置字段变更');
@@ -357,14 +363,77 @@ export class UpdateEngine {
 
         // 处理世界书绑定与内置世界书同步
         let syncedWorldbookName = null;
-        const localPrimaryWb = currentWb.primary || localNorm.extensions.world || '';
+        let renamedWorldbookFrom = '';
+        const localPrimaryWb = String(currentWb.primary || localNorm.extensions.world || '').trim();
+        const remoteBookName = String(remoteNorm.character_book?.name || '').trim();
 
         if (preserve.syncEmbeddedWorldbook && remoteNorm.hasCharacterBook && remoteNorm.character_book) {
-            const targetWbName = localPrimaryWb || remoteNorm.character_book.name || `${merged.name}_World`;
-            await PlatformAdapter.saveWorldbookInPlace(context, targetWbName, remoteNorm.character_book, { fetchImpl });
+            const shouldRenameBook = Boolean(preserve.updateWorldbookName && localPrimaryWb && remoteBookName && remoteBookName !== localPrimaryWb);
+            const targetWbName = shouldRenameBook
+                ? remoteBookName
+                : (localPrimaryWb || remoteBookName || `${merged.name}_World`);
+
+            const bookToSave = {
+                ...structuredClone(remoteNorm.character_book),
+                name: targetWbName,
+            };
+            const saveWbRes = await PlatformAdapter.saveWorldbookInPlace(context, targetWbName, bookToSave, { fetchImpl });
             syncedWorldbookName = targetWbName;
             merged.data.extensions.world = targetWbName;
             merged.world = targetWbName;
+            merged.data.character_book = {
+                ...structuredClone(remoteNorm.character_book),
+                name: targetWbName,
+            };
+
+            if (shouldRenameBook) {
+                renamedWorldbookFrom = localPrimaryWb;
+                const wasGlobalActive = PlatformAdapter.getGlobalWorldbooks(context).includes(localPrimaryWb);
+                if (wasGlobalActive) {
+                    await PlatformAdapter.toggleGlobalWorldbook(context, targetWbName, true);
+                    await PlatformAdapter.toggleGlobalWorldbook(context, localPrimaryWb, false);
+                }
+                const allChars = await PlatformAdapter.listCharacters(context);
+                for (const ch of allChars) {
+                    if (ch.id === avatarId) continue;
+                    const additional = Array.isArray(ch.worldbookAdditional) ? ch.worldbookAdditional : [];
+                    if (ch.worldbookPrimary === localPrimaryWb || additional.includes(localPrimaryWb)) {
+                        await PlatformAdapter.rebindCharacterWorldbooks(
+                            context,
+                            ch.id,
+                            {
+                                primary: ch.worldbookPrimary === localPrimaryWb ? targetWbName : ch.worldbookPrimary,
+                                additional: additional.map(w => (w === localPrimaryWb ? targetWbName : w)),
+                            },
+                            { fetchImpl }
+                        );
+                    }
+                }
+                const prevWbBinding = store.getBinding('worldbook', localPrimaryWb);
+                if (prevWbBinding) {
+                    store.setBinding('worldbook', targetWbName, {
+                        ...prevWbBinding,
+                        lastUpdatedAt: Date.now(),
+                        lastCheckedAt: Date.now(),
+                        hasUpdate: false,
+                    });
+                    store.removeBinding('worldbook', localPrimaryWb);
+                }
+                try {
+                    await PlatformAdapter.deleteWorldbook(context, localPrimaryWb, { fetchImpl });
+                } catch {
+                    // Keep renamed worldbook even if deleting old file fails
+                }
+            } else if (store.getBinding('worldbook', targetWbName)) {
+                const syncedHash = await sha256Hex(canonicalStringify(saveWbRes.bookData));
+                store.setBinding('worldbook', targetWbName, {
+                    lastHash: syncedHash,
+                    remoteHash: syncedHash,
+                    lastUpdatedAt: Date.now(),
+                    lastCheckedAt: Date.now(),
+                    hasUpdate: false,
+                });
+            }
         } else if (preserve.preserveWorldbookBinding && localPrimaryWb) {
             merged.data.extensions.world = localPrimaryWb;
             merged.world = localPrimaryWb;
@@ -375,6 +444,21 @@ export class UpdateEngine {
             pngBytes: remoteInspection.pngBytes || null,
             fetchImpl,
         });
+
+        if (syncedWorldbookName) {
+            const helper = globalThis.TavernHelper;
+            if (helper && typeof helper.rebindCharWorldbooks === 'function') {
+                try {
+                    await helper.rebindCharWorldbooks(avatarId, {
+                        primary: syncedWorldbookName,
+                        additional: (Array.isArray(currentWb.additional) ? currentWb.additional : [])
+                            .map(w => (renamedWorldbookFrom && w === renamedWorldbookFrom ? syncedWorldbookName : w)),
+                    });
+                } catch {
+                    // Host character extensions.world was already updated via saveCharacterInPlace
+                }
+            }
+        }
 
         // 4. 更新绑定记录
         const finalCanonical = canonicalStringify(normalizeCharacterPayload(merged).v2Object);
@@ -397,6 +481,7 @@ export class UpdateEngine {
             name: merged.name,
             version: merged.data.character_version || '',
             syncedWorldbookName,
+            renamedWorldbookFrom,
             preservedChat: merged.chat,
             preservedWorldbook: merged.data.extensions.world || null,
             binding,

@@ -649,6 +649,42 @@ try {
     await evaluate(`document.querySelector('.trh-nav-item[data-tab="preset"]').click(); new Promise(r => setTimeout(r, 120))`);
     await captureScreenshot('trh-presets-mobile.png');
 
+    // 检查“更新源”列表卡片与详情链接框在极长 URL/域名下不会溢出卡片边界
+    await evaluate(`(async () => {
+        window.__trhLongTestUrl = 'https://very-long-subdomain-example-host-name-for-mobile-overflow-check.githubusercontent.com/org/repo/blob/main/cards/super_long_character_card_v99_final_edition.png?token=abcdef1234567890';
+        const cards = document.querySelectorAll('.trh-nav-item[data-tab="bound"]');
+        cards[0].click();
+        await new Promise(r => setTimeout(r, 80));
+        const firstRow = document.querySelector('.trh-resource-row');
+        firstRow.click();
+        await new Promise(r => setTimeout(r, 80));
+        const urlInput = document.getElementById('trh_inspector_url_input');
+        urlInput.value = window.__trhLongTestUrl;
+        const saveBtn = urlInput.nextElementSibling.querySelector('button');
+        saveBtn.click();
+        await new Promise(r => setTimeout(r, 100));
+    })()`);
+
+    const mobileCardOverflowCheck = await evaluate(`(() => {
+        const rows = Array.from(document.querySelectorAll('.trh-resource-row'));
+        const rowOverflow = rows.some(row => row.scrollWidth > row.clientWidth + 1);
+        const sections = Array.from(document.querySelectorAll('.trh-inspector-section'));
+        const sectionOverflow = sections.some(sec => sec.scrollWidth > sec.clientWidth + 1);
+        return {
+            rowOverflow,
+            sectionOverflow,
+            docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+    })()`);
+    assert.deepEqual(mobileCardOverflowCheck, {
+        rowOverflow: false,
+        sectionOverflow: false,
+        docOverflow: false,
+    }, '移动端长链接与卡片内容不得溢出容器');
+
+    await evaluate(`document.querySelector('.trh-mobile-sheet-close')?.click(); new Promise(r => setTimeout(r, 80))`);
+    await evaluate(`document.querySelector('.trh-nav-item[data-tab="preset"]').click(); new Promise(r => setTimeout(r, 100))`);
+
     // 在手机端测试预设更新（带版本号与可选更名）：先不勾选更名、再测试勾选“更新名称为...”并检查单行文案布局
     await evaluate(`(async () => {
         const input = document.getElementById('trh_global_url_input');

@@ -549,3 +549,67 @@ test('PlatformAdapter.listCharacters reads version from shallow json_data and ac
     await PlatformAdapter.activatePreset(presetContext, '破限预设');
     assert.equal(selectedArg, 2);
 });
+
+test('Character update syncs embedded worldbook via /api/worldinfo/edit + saveWorldInfo and supports updateWorldbookName rename', async () => {
+    const context = createMockHostContext();
+    context.worldInfoSettings = { globalSelect: ['用户本地绑定的主世界书'] };
+    const apiCalls = [];
+    let saveWorldInfoCalledWith = null;
+    context.saveWorldInfo = async (name, data, immediately) => {
+        saveWorldInfoCalledWith = { name, count: Object.keys(data.entries).length, immediately };
+    };
+
+    const store = new BindingStore({
+        getContext: () => context,
+        storage: createMemoryStorage(),
+    });
+    store.setBinding('worldbook', '用户本地绑定的主世界书', {
+        sourceUrl: 'https://example.com/old-wb.json',
+    });
+
+    const remoteCard = await inspectResourceBytes(JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '爱丽丝',
+            first_mes: '你好',
+            character_version: '3.0.0',
+            character_book: {
+                name: '新版阿瓦隆世界书 v3',
+                entries: [
+                    { uid: 0, keys: ['A'], content: '词条A', enabled: true },
+                    { uid: 0, keys: ['B'], content: '重复uid词条B', enabled: true },
+                ],
+            },
+        },
+    }), { fileName: 'Alice_v3.json', sourceUrl: 'https://example.com/Alice_v3.json' });
+
+    const res = await UpdateEngine.updateCharacterInPlace({
+        context,
+        store,
+        avatarId: 'Alice.png',
+        remoteInspection: remoteCard,
+        options: {
+            syncEmbeddedWorldbook: true,
+            updateWorldbookName: true,
+        },
+        fetchImpl: async (url, init) => {
+            apiCalls.push({ url, body: init?.body });
+            return new Response('{}', { status: 200 });
+        },
+    });
+
+    assert.equal(res.syncedWorldbookName, '新版阿瓦隆世界书 v3');
+    assert.equal(res.renamedWorldbookFrom, '用户本地绑定的主世界书');
+    assert.equal(context.characters[0].data.extensions.world, '新版阿瓦隆世界书 v3');
+    assert.equal('新版阿瓦隆世界书 v3' in context.worldbooks, true);
+    assert.equal(Object.keys(context.worldbooks['新版阿瓦隆世界书 v3'].entries).length, 2, '重复 uid 不覆盖词条');
+    assert.equal('用户本地绑定的主世界书' in context.worldbooks, false, '旧世界书已清理');
+    assert.deepEqual(context.worldInfoSettings.globalSelect, ['新版阿瓦隆世界书 v3']);
+    assert.ok(apiCalls.some(c => c.url === '/api/worldinfo/edit'));
+    assert.ok(apiCalls.some(c => c.url === '/api/worldinfo/delete'));
+    assert.equal(saveWorldInfoCalledWith.name, '新版阿瓦隆世界书 v3');
+    assert.equal(saveWorldInfoCalledWith.immediately, true);
+    assert.equal(store.getBinding('worldbook', '用户本地绑定的主世界书'), null);
+    assert.equal(store.getBinding('worldbook', '新版阿瓦隆世界书 v3')?.sourceUrl, 'https://example.com/old-wb.json');
+});

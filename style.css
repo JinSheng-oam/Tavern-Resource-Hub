@@ -235,6 +235,8 @@
     padding: 4px 6px 4px 12px;
     max-width: 720px;
     width: 100%;
+    min-width: 0;
+    overflow: hidden;
     justify-self: center;
 }
 
@@ -509,6 +511,7 @@
 .trh-char-card {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     border-radius: 10px;
     background: var(--trh-bg-slate);
     border: 1px solid var(--trh-border);
@@ -570,6 +573,7 @@
     flex-direction: column;
     gap: 8px;
     flex: 1;
+    min-width: 0;
 }
 
 .trh-char-title-row {
@@ -577,6 +581,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    min-width: 0;
 }
 
 .trh-char-name {
@@ -626,6 +631,9 @@
     align-items: center;
     gap: 14px;
     padding: 13px 16px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     border-radius: 9px;
     background: var(--trh-bg-slate);
     border: 1px solid var(--trh-border);
@@ -675,10 +683,15 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .trh-row-title {
     margin: 0;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     font-size: 14px;
     font-weight: 600;
     color: var(--trh-text-primary);
@@ -689,8 +702,18 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
     font-size: 12px;
     color: var(--trh-text-secondary);
+}
+
+.trh-row-sub > span {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .trh-row-actions {
@@ -708,6 +731,8 @@
     background: var(--trh-bg-slate);
     border-left: 1px solid var(--trh-border);
     padding: 18px;
+    min-width: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -736,6 +761,8 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
     padding-bottom: 14px;
     border-bottom: 1px solid var(--trh-border);
 }
@@ -789,6 +816,8 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .trh-inspector-section {
@@ -796,6 +825,8 @@
     border: 1px solid var(--trh-border);
     border-radius: 9px;
     padding: 13px;
+    min-width: 0;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -827,6 +858,7 @@
 
 .trh-stat-box {
     padding: 8px 10px;
+    min-width: 0;
     border-radius: 6px;
     background: var(--trh-bg-slate);
     border: 1px solid var(--trh-border);
@@ -905,6 +937,8 @@
     padding: 6px 9px;
     border-radius: 5px;
     background: var(--trh-accent-mint-soft);
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 .trh-diff-identical {
@@ -920,6 +954,13 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.trh-diff-list li {
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .trh-checkbox-row {
@@ -940,6 +981,8 @@
 
 .trh-checkbox-row > span {
     min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     word-break: break-word;
 }
 
@@ -1089,6 +1132,8 @@
 .trh-input,
 .trh-select {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     padding: 7px 10px;
     border-radius: 6px;
     border: 1px solid var(--trh-border-strong);
@@ -1108,6 +1153,8 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .trh-field-label {
@@ -1121,6 +1168,15 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.trh-input-row > .trh-input,
+.trh-input-row > .trh-select {
+    flex: 1 1 0%;
+    width: auto;
+    min-width: 0;
 }
 
 .trh-input-row .trh-btn,
@@ -1539,6 +1595,9 @@
     font-family: var(--trh-font-mono);
     font-size: 11px;
     color: var(--trh-text-secondary);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -1546,6 +1605,8 @@
     font-family: var(--trh-font-mono);
     font-size: 11px;
     color: var(--trh-text-muted);
+    max-width: 100%;
+    overflow-wrap: anywhere;
     word-break: break-all;
 }
 
@@ -1553,6 +1614,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    min-width: 0;
     max-width: 100%;
     padding: 1px 6px;
     border-radius: 4px;
@@ -1560,6 +1622,8 @@
     background: var(--trh-bg-elevated);
     color: var(--trh-text-secondary);
     border: 1px solid var(--trh-border);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 

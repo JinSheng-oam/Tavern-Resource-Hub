@@ -1022,8 +1022,25 @@ export class PlatformAdapter {
      * 读取指定世界书的完整数据 (`{ entries: { ... } }`)
      */
     static async getWorldbookFullData(context, worldName, { fetchImpl = globalThis.fetch } = {}) {
+        const env = PlatformAdapter.detectEnvironment(context);
         if (context?.worldbooks && context.worldbooks[worldName]) {
             return structuredClone(context.worldbooks[worldName]);
+        }
+
+        if (typeof fetchImpl === 'function' && env.host !== 'MockHost') {
+            try {
+                const res = await fetchImpl('/api/worldinfo/get', {
+                    method: 'POST',
+                    headers: PlatformAdapter.getHeaders(context),
+                    body: JSON.stringify({ name: worldName }),
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    return normalizeWorldbookPayload(data).bookData;
+                }
+            } catch {
+                // Fall back to loadWorldInfo
+            }
         }
 
         if (typeof context?.loadWorldInfo === 'function') {
@@ -1061,14 +1078,12 @@ export class PlatformAdapter {
         const env = PlatformAdapter.detectEnvironment(context);
         const normalized = normalizeWorldbookPayload(rawBookData);
         const bookData = normalized.bookData;
+        bookData.name = cleanName;
         let persisted = false;
         let lastApiError = '';
         let hadHttpFailure = false;
 
-        if (typeof context?.saveWorldInfo === 'function') {
-            await context.saveWorldInfo(cleanName, bookData, true);
-            persisted = true;
-        } else if (typeof fetchImpl === 'function') {
+        if (typeof fetchImpl === 'function') {
             try {
                 const res = await fetchImpl('/api/worldinfo/edit', {
                     method: 'POST',
@@ -1089,13 +1104,32 @@ export class PlatformAdapter {
             }
         }
 
-        if (!persisted && (hadHttpFailure || env.host !== 'MockHost')) {
-            throw new Error(`保存世界书 [${cleanName}] 失败: ${lastApiError || '宿主写入接口未成功'}`);
-        }
-
         if (context?.worldbooks && typeof context.worldbooks === 'object') {
             context.worldbooks[cleanName] = structuredClone(bookData);
             persisted = true;
+        }
+
+        if (typeof context?.updateWorldInfoList === 'function') {
+            try {
+                await context.updateWorldInfoList();
+            } catch {
+                // Ignore list refresh error before saveWorldInfo
+            }
+        }
+
+        if (typeof context?.saveWorldInfo === 'function') {
+            try {
+                await context.saveWorldInfo(cleanName, structuredClone(bookData), true);
+                persisted = true;
+            } catch (err) {
+                if (!persisted) {
+                    lastApiError = err?.message || String(err);
+                }
+            }
+        }
+
+        if (!persisted && (hadHttpFailure || env.host !== 'MockHost')) {
+            throw new Error(`保存世界书 [${cleanName}] 失败: ${lastApiError || '宿主写入接口未成功'}`);
         }
 
         context?.reloadWorldInfoEditor?.(cleanName, true);

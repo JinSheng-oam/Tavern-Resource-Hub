@@ -11,6 +11,7 @@ export const DEFAULT_PRESERVE_OPTIONS = {
     character: {
         preserveWorldbookBinding: true,
         syncEmbeddedWorldbook: true,
+        updateWorldbookName: false,
         preserveFavorite: true,
         preserveHelperVariables: true,
         preserveFirstMessage: false,

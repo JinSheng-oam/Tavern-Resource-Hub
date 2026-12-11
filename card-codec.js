@@ -590,8 +590,12 @@ export function normalizeWorldbookPayload(raw) {
         rawEntries.forEach((item, idx) => {
             if (!item || typeof item !== 'object') return;
             const norm = normalizeWorldInfoEntry(item, idx);
-            const key = String(Number.isInteger(norm.uid) ? norm.uid : idx);
-            entriesDict[key] = norm;
+            let uidCandidate = Number.isInteger(norm.uid) ? norm.uid : idx;
+            while (Object.hasOwn(entriesDict, String(uidCandidate))) {
+                uidCandidate += 1;
+            }
+            norm.uid = uidCandidate;
+            entriesDict[String(uidCandidate)] = norm;
         });
     } else {
         let idx = 0;

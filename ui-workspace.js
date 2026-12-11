@@ -451,7 +451,11 @@ export class ResourceHubWorkspace {
                         fetchImpl: this.fetchImpl,
                     });
                     this.selected = { type: 'character', id: res.id };
-                    const wbMsg = res.syncedWorldbookName ? `（已同步世界书: ${res.syncedWorldbookName}）` : '';
+                    const wbMsg = res.syncedWorldbookName
+                        ? (res.renamedWorldbookFrom
+                            ? `（已同步并更名世界书: ${res.syncedWorldbookName}）`
+                            : `（已同步世界书: ${res.syncedWorldbookName}）`)
+                        : '';
                     this.notify('success', `角色卡 [${res.name}] 已更新${wbMsg}`);
                 } else {
                     const imported = await PlatformAdapter.importNewCharacterToHost(context, inspection, {
@@ -1671,8 +1675,18 @@ export class ResourceHubWorkspace {
                 input.type = 'checkbox';
                 input.id = `trh_opt_${cb.key}`;
                 input.checked = Boolean(options[cb.key]);
+                if (cb.requiresSync && !options.syncEmbeddedWorldbook) {
+                    input.disabled = true;
+                    input.checked = false;
+                }
                 input.addEventListener('change', () => {
                     this.stagedUpdate.options[cb.key] = input.checked;
+                    if (cb.key === 'syncEmbeddedWorldbook') {
+                        if (!input.checked) {
+                            this.stagedUpdate.options.updateWorldbookName = false;
+                        }
+                        this.render();
+                    }
                 });
                 label.append(input, createEl('span', '', cb.label));
                 protSec.append(label);
@@ -1725,10 +1739,21 @@ export class ResourceHubWorkspace {
                 { key: 'preserveRegexScripts', label: '保留本地局部正则' },
             ];
             if (inspection?.summary?.hasCharacterBook) {
-                list.splice(nameOption.length + 1, 0, {
+                const remoteBookName = String(inspection.summary.characterBookName || '').trim();
+                const currentWbName = String(targetItem?.worldbookPrimary || '').trim();
+                let insertIdx = nameOption.length + 1;
+                list.splice(insertIdx, 0, {
                     key: 'syncEmbeddedWorldbook',
-                    label: `同步内置世界书 (${inspection.summary.characterBookName || '内置'})`,
+                    label: `同步内置世界书 (${remoteBookName || '内置'})`,
                 });
+                insertIdx += 1;
+                if (remoteBookName && currentWbName && remoteBookName !== currentWbName) {
+                    list.splice(insertIdx, 0, {
+                        key: 'updateWorldbookName',
+                        label: `更新世界书名「${remoteBookName}」`,
+                        requiresSync: true,
+                    });
+                }
             }
             return list;
         }

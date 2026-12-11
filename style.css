@@ -293,6 +293,218 @@
     color: var(--trh-text-primary);
 }
 
+/* 活动进度条与悬浮提示 */
+.trh-activity-bar {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 22px 0 22px;
+    background: var(--trh-bg-slate);
+    border-bottom: 1px solid var(--trh-border);
+    flex-shrink: 0;
+}
+
+.trh-activity-bar.is-visible {
+    display: flex;
+}
+
+.trh-activity-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.trh-activity-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    color: var(--trh-accent-amber);
+    font-size: 12px;
+}
+
+.trh-activity-texts {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.trh-activity-title {
+    color: var(--trh-text-primary);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.trh-activity-sub {
+    color: var(--trh-text-muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.trh-activity-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.trh-activity-metric {
+    font-family: var(--trh-font-mono);
+    font-size: 11px;
+    color: var(--trh-text-secondary);
+    white-space: nowrap;
+}
+
+.trh-progress-track {
+    position: relative;
+    height: 3px;
+    margin: 0 -22px;
+    width: calc(100% + 44px);
+    background: var(--trh-bg-elevated);
+    overflow: hidden;
+}
+
+.trh-progress-fill {
+    height: 100%;
+    background: var(--trh-accent-amber);
+    transition: width 0.12s ease-out;
+}
+
+.trh-progress-fill.is-indeterminate {
+    width: 36%;
+    animation: trh-indeterminate 1.15s ease-in-out infinite;
+}
+
+@keyframes trh-indeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(310%); }
+}
+
+.trh-toast-host {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 32050;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+    max-width: min(420px, calc(100vw - 24px));
+}
+
+.trh-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 10px 13px;
+    border-radius: 9px;
+    background: var(--trh-bg-slate);
+    color: var(--trh-text-primary);
+    border: 1px solid var(--trh-border-strong);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+    font-size: 12.5px;
+    line-height: 1.45;
+    cursor: pointer;
+    animation: trh-toast-in 0.16s ease-out;
+}
+
+.trh-toast.is-info {
+    border-left: 3px solid var(--trh-accent-amber);
+}
+.trh-toast.is-info i { color: var(--trh-accent-amber); }
+
+.trh-toast.is-success {
+    border-left: 3px solid var(--trh-accent-mint);
+}
+.trh-toast.is-success i { color: var(--trh-accent-mint); }
+
+.trh-toast.is-warning {
+    border-left: 3px solid #f59e0b;
+}
+.trh-toast.is-warning i { color: #f59e0b; }
+
+.trh-toast.is-error {
+    border-left: 3px solid var(--trh-danger-text);
+}
+.trh-toast.is-error i { color: var(--trh-danger-text); }
+
+.trh-toast > i {
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+.trh-toast-msg {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@keyframes trh-toast-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.trh-search-clear {
+    border: none;
+    background: transparent;
+    color: var(--trh-text-muted);
+    padding: 2px 4px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.trh-search-clear:hover {
+    color: var(--trh-text-primary);
+    background: var(--trh-bg-elevated);
+}
+
+.trh-search-clear.is-hidden {
+    display: none;
+}
+
+.trh-skeleton-card,
+.trh-skeleton-row {
+    border-radius: 10px;
+    border: 1px solid var(--trh-border);
+    background: linear-gradient(90deg, var(--trh-bg-slate) 25%, var(--trh-bg-elevated) 50%, var(--trh-bg-slate) 75%);
+    background-size: 200% 100%;
+    animation: trh-shimmer 1.25s infinite linear;
+}
+
+.trh-skeleton-card {
+    height: 240px;
+}
+
+.trh-skeleton-row {
+    height: 68px;
+}
+
+@keyframes trh-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+.trh-char-portrait.is-loading::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 25%, rgba(255, 255, 255, 0.14) 50%, transparent 75%);
+    background-size: 200% 100%;
+    animation: trh-shimmer 1.25s infinite linear;
+}
+
 /* =========================================================================
    4. 主体三栏结构 (.trh-workspace-body)
    ========================================================================= */
@@ -517,10 +729,12 @@
     border: 1px solid var(--trh-border);
     overflow: hidden;
     cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
 }
 
 .trh-char-card:hover {
     border-color: var(--trh-border-strong);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
 }
 
 .trh-char-card.is-selected {
@@ -638,6 +852,7 @@
     background: var(--trh-bg-slate);
     border: 1px solid var(--trh-border);
     cursor: pointer;
+    transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .trh-resource-row:hover {
@@ -1017,6 +1232,7 @@
     border: 1px solid transparent;
     cursor: pointer;
     white-space: nowrap;
+    transition: filter 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 
 .trh-btn:disabled {
@@ -1814,6 +2030,23 @@
     .trh-stage-content {
         padding: 12px;
         padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    }
+    .trh-activity-bar {
+        padding: 6px 12px 0 12px;
+    }
+    .trh-progress-track {
+        margin: 0 -12px;
+        width: calc(100% + 24px);
+    }
+    .trh-toast-host {
+        left: 12px;
+        right: 12px;
+        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        align-items: stretch;
+        max-width: none;
+    }
+    .trh-skeleton-card {
+        height: 185px;
     }
 
     /* 移动端按需弹出的底部详情抽屉 (Bottom Sheet) */

@@ -682,6 +682,29 @@ try {
         docOverflow: false,
     }, '移动端长链接与卡片内容不得溢出容器');
 
+    // 验证搜索清空按钮与内建 Toast 提示正常渲染且不溢出
+    const uiDetailCheck = await evaluate(`(() => {
+        const toast = document.querySelector('.trh-toast');
+        const search = document.querySelector('.trh-search-input');
+        search.value = '破限';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        const clearBtn = document.getElementById('trh_search_clear_btn');
+        const clearVisible = clearBtn && !clearBtn.classList.contains('is-hidden');
+        clearBtn?.click();
+        return {
+            hasToast: Boolean(toast),
+            clearVisible,
+            searchCleared: search.value === '',
+            toastWithinViewport: !toast || toast.getBoundingClientRect().right <= window.innerWidth + 1,
+        };
+    })()`);
+    assert.deepEqual(uiDetailCheck, {
+        hasToast: true,
+        clearVisible: true,
+        searchCleared: true,
+        toastWithinViewport: true,
+    });
+
     await evaluate(`document.querySelector('.trh-mobile-sheet-close')?.click(); new Promise(r => setTimeout(r, 80))`);
     await evaluate(`document.querySelector('.trh-nav-item[data-tab="preset"]').click(); new Promise(r => setTimeout(r, 100))`);
 

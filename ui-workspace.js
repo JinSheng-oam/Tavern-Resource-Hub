@@ -35,6 +35,13 @@ function createIcon(faClass) {
     return i;
 }
 
+function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function formatTime(ts) {
     if (!ts) return '未更新';
     try {
@@ -84,6 +91,11 @@ export class ResourceHubWorkspace {
         this.pendingDelete = null; // { type, id, deleteChats }
         this.mobileInspectorOpen = false;
         this.isBusy = false;
+        this.isLoadingCatalog = false;
+        this.activity = null;
+        this.toast = null;
+        this._toastTimer = null;
+        this._activeAbortController = null;
         this.showSettingsPopover = false;
         this._keydownHandler = this._handleKeydown.bind(this);
         this.dataEditor = new ResourceDataEditor({
@@ -107,14 +119,122 @@ export class ResourceHubWorkspace {
     }
 
     notify(level, message) {
+        const text = String(message || '');
         if (typeof this.onNotify === 'function') {
-            this.onNotify(level, message);
+            this.onNotify(level, text);
+        }
+        if (this.isOpen && this.root?.isConnected) {
+            this._showToast(level, text);
             return;
         }
+        if (typeof this.onNotify === 'function') return;
         if (globalThis.toastr && typeof globalThis.toastr[level] === 'function') {
-            globalThis.toastr[level](String(message));
+            globalThis.toastr[level](text);
         } else {
-            console.log(`[ResourceHub] [${level}] ${message}`);
+            console.log(`[ResourceHub] [${level}] ${text}`);
+        }
+    }
+
+    _showToast(level, message) {
+        clearTimeout(this._toastTimer);
+        this.toast = {
+            level: ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info',
+            message,
+            id: Date.now(),
+        };
+        this._patchToastHost();
+        const duration = (level === 'error' || level === 'warning') ? 5500 : 3400;
+        this._toastTimer = setTimeout(() => {
+            this.toast = null;
+            this._patchToastHost();
+        }, duration);
+    }
+
+    _patchToastHost() {
+        const host = this.root?.querySelector('.trh-toast-host');
+        if (!host) return;
+        host.replaceChildren();
+        if (!this.toast) return;
+
+        const iconMap = {
+            info: 'fa-circle-info',
+            success: 'fa-circle-check',
+            warning: 'fa-triangle-exclamation',
+            error: 'fa-circle-exclamation',
+        };
+        const card = createEl('div', `trh-toast is-${this.toast.level}`);
+        card.setAttribute('role', 'status');
+        card.append(
+            createIcon(iconMap[this.toast.level] || 'fa-circle-info'),
+            createEl('span', 'trh-toast-msg', this.toast.message)
+        );
+        card.addEventListener('click', () => {
+            clearTimeout(this._toastTimer);
+            this.toast = null;
+            this._patchToastHost();
+        });
+        host.append(card);
+    }
+
+    _setActivity(next) {
+        this.activity = next ? { ...next } : null;
+        this._patchActivityBar();
+    }
+
+    _patchActivityBar() {
+        const bar = this.root?.querySelector('.trh-activity-bar');
+        if (!bar) return;
+        if (!this.activity) {
+            bar.classList.remove('is-visible');
+            bar.replaceChildren();
+            return;
+        }
+        bar.classList.add('is-visible');
+        bar.replaceChildren();
+
+        const row = createEl('div', 'trh-activity-row');
+        const left = createEl('div', 'trh-activity-left');
+        const spinner = createIcon('fa-circle-notch');
+        spinner.classList.add('fa-spin');
+        const textWrap = createEl('div', 'trh-activity-texts');
+        textWrap.append(createEl('span', 'trh-activity-title', this.activity.text || '处理中...'));
+        if (this.activity.subtext) {
+            textWrap.append(createEl('span', 'trh-activity-sub', this.activity.subtext));
+        }
+        left.append(spinner, textWrap);
+
+        const right = createEl('div', 'trh-activity-right');
+        const hasTotal = Number(this.activity.totalBytes) > 0;
+        const loaded = Number(this.activity.loadedBytes) || 0;
+        if (hasTotal) {
+            const pct = Math.min(100, Math.round((loaded / this.activity.totalBytes) * 100));
+            right.append(createEl('span', 'trh-activity-metric', `${formatBytes(loaded)} / ${formatBytes(this.activity.totalBytes)} (${pct}%)`));
+        } else if (loaded > 0) {
+            right.append(createEl('span', 'trh-activity-metric', formatBytes(loaded)));
+        }
+
+        if (this.activity.cancellable && this._activeAbortController) {
+            const cancelBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-ghost', '取消');
+            cancelBtn.type = 'button';
+            cancelBtn.id = 'trh_cancel_activity_btn';
+            cancelBtn.addEventListener('click', () => this.cancelActiveRequest());
+            right.append(cancelBtn);
+        }
+        row.append(left, right);
+
+        const track = createEl('div', 'trh-progress-track');
+        const fill = createEl('div', `trh-progress-fill ${this.activity.indeterminate || !hasTotal ? 'is-indeterminate' : ''}`);
+        if (hasTotal && !this.activity.indeterminate) {
+            fill.style.width = `${Math.min(100, Math.max(4, Math.round((loaded / this.activity.totalBytes) * 100)))}%`;
+        }
+        track.append(fill);
+
+        bar.append(row, track);
+    }
+
+    cancelActiveRequest() {
+        if (this._activeAbortController) {
+            this._activeAbortController.abort();
         }
     }
 
@@ -156,10 +276,21 @@ export class ResourceHubWorkspace {
         }
         this.isOpen = true;
         document.addEventListener('keydown', this._keydownHandler);
+        const isInitialEmpty = this.catalog.character.length === 0
+            && this.catalog.preset.length === 0
+            && this.catalog.worldbook.length === 0;
+        if (isInitialEmpty) {
+            this.isLoadingCatalog = true;
+        }
+        this.render();
         await this.refreshCatalog();
     }
 
     close() {
+        this.cancelActiveRequest();
+        clearTimeout(this._toastTimer);
+        this.toast = null;
+        this.activity = null;
         this.isOpen = false;
         this.showSettingsPopover = false;
         this.dataEditor?.close();
@@ -196,6 +327,8 @@ export class ResourceHubWorkspace {
             }
         } catch (err) {
             this.notify('error', `读取资源列表失败: ${err.message}`);
+        } finally {
+            this.isLoadingCatalog = false;
         }
         this.render();
         this.onStateChange?.();
@@ -223,21 +356,80 @@ export class ResourceHubWorkspace {
             return;
         }
 
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this._activeAbortController = controller;
         this.isBusy = true;
+        this.activity = {
+            text: '正在连接更新源...',
+            subtext: preferredTarget?.id || '',
+            loadedBytes: 0,
+            totalBytes: 0,
+            indeterminate: true,
+            cancellable: Boolean(controller),
+        };
         this.render();
 
         try {
             const inspection = await fetchAndInspectUrl(cleanUrl, {
                 githubMirrorPrefix: this.store.state.githubMirrorPrefix,
                 fetchImpl: this.fetchImpl,
+                signal: controller?.signal || null,
+                onProgress: (prog) => {
+                    if (!prog) return;
+                    if (prog.phase === 'connecting') {
+                        this._setActivity({
+                            text: `${prog.label || '连接中'}...`,
+                            subtext: prog.attemptCount > 1 ? `尝试 ${prog.attemptIndex}/${prog.attemptCount}` : '',
+                            loadedBytes: 0,
+                            totalBytes: 0,
+                            indeterminate: true,
+                            cancellable: Boolean(controller),
+                        });
+                    } else if (prog.phase === 'downloading') {
+                        this._setActivity({
+                            text: `${prog.label || '下载中'}...`,
+                            subtext: '',
+                            loadedBytes: prog.loadedBytes,
+                            totalBytes: prog.totalBytes,
+                            indeterminate: !(prog.totalBytes > 0),
+                            cancellable: Boolean(controller),
+                        });
+                    } else if (prog.phase === 'lfs') {
+                        this._setActivity({
+                            text: '检测到 Git LFS，正在拉取实际文件...',
+                            subtext: '',
+                            loadedBytes: 0,
+                            totalBytes: 0,
+                            indeterminate: true,
+                            cancellable: Boolean(controller),
+                        });
+                    } else if (prog.phase === 'parsing') {
+                        this._setActivity({
+                            text: '正在解析与校验资源...',
+                            subtext: '',
+                            loadedBytes: prog.loadedBytes,
+                            totalBytes: prog.totalBytes,
+                            indeterminate: true,
+                            cancellable: false,
+                        });
+                    }
+                },
             });
             await this._stageInspection(inspection, preferredTarget);
             this.pendingDelete = null;
             this.notify('info', `已解析 ${TYPE_LABELS[inspection.type]}: ${inspection.name}`);
         } catch (err) {
-            this.notify('error', err.message);
+            if (err?.isAbort || err?.message === '请求已取消') {
+                this.notify('info', '已取消拉取');
+            } else {
+                this.notify('error', err.message);
+            }
         } finally {
+            if (this._activeAbortController === controller) {
+                this._activeAbortController = null;
+            }
             this.isBusy = false;
+            this.activity = null;
             this.render();
         }
     }
@@ -248,6 +440,14 @@ export class ResourceHubWorkspace {
     async probeLocalFile(file, preferredTarget = null) {
         if (!file) return;
         this.isBusy = true;
+        this.activity = {
+            text: `正在读取本地文件: ${file.name}`,
+            subtext: '',
+            loadedBytes: 0,
+            totalBytes: file.size || 0,
+            indeterminate: true,
+            cancellable: false,
+        };
         this.render();
         try {
             const ab = await file.arrayBuffer();
@@ -261,6 +461,7 @@ export class ResourceHubWorkspace {
             this.notify('error', `解析文件失败: ${err.message}`);
         } finally {
             this.isBusy = false;
+            this.activity = null;
             this.render();
         }
     }
@@ -367,18 +568,57 @@ export class ResourceHubWorkspace {
             return;
         }
 
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this._activeAbortController = controller;
         this.isBusy = true;
+        this.activity = {
+            text: `准备检查 ${boundList.length} 个已绑资源...`,
+            subtext: '',
+            loadedBytes: 0,
+            totalBytes: 0,
+            indeterminate: true,
+            cancellable: Boolean(controller),
+        };
         this.render();
 
         let checked = 0;
         let foundUpdates = 0;
+        let cancelled = false;
         const failures = [];
 
-        for (const item of boundList) {
+        for (let idx = 0; idx < boundList.length; idx++) {
+            if (controller?.signal?.aborted) {
+                cancelled = true;
+                break;
+            }
+            const item = boundList[idx];
+            const itemName = item.name || item.id;
+            this._setActivity({
+                text: `检查更新 (${idx + 1}/${boundList.length}) · ${itemName}`,
+                subtext: '',
+                loadedBytes: 0,
+                totalBytes: 0,
+                indeterminate: true,
+                cancellable: Boolean(controller),
+            });
+
             try {
                 const inspection = await fetchAndInspectUrl(item.sourceUrl, {
                     githubMirrorPrefix: this.store.state.githubMirrorPrefix,
                     fetchImpl: this.fetchImpl,
+                    signal: controller?.signal || null,
+                    onProgress: (prog) => {
+                        if (prog?.phase === 'downloading') {
+                            this._setActivity({
+                                text: `检查 (${idx + 1}/${boundList.length}) · ${itemName}`,
+                                subtext: prog.label || '',
+                                loadedBytes: prog.loadedBytes,
+                                totalBytes: prog.totalBytes,
+                                indeterminate: !(prog.totalBytes > 0),
+                                cancellable: Boolean(controller),
+                            });
+                        }
+                    },
                 });
                 checked++;
 
@@ -401,6 +641,10 @@ export class ResourceHubWorkspace {
                     hasUpdate,
                 });
             } catch (err) {
+                if (err?.isAbort || err?.message === '请求已取消' || controller?.signal?.aborted) {
+                    cancelled = true;
+                    break;
+                }
                 console.warn('[ResourceHub] Check update failed:', item.sourceUrl, err);
                 failures.push({
                     item,
@@ -409,7 +653,11 @@ export class ResourceHubWorkspace {
             }
         }
 
+        if (this._activeAbortController === controller) {
+            this._activeAbortController = null;
+        }
         this.isBusy = false;
+        this.activity = null;
         this.render();
         this.onStateChange?.();
 
@@ -417,7 +665,9 @@ export class ResourceHubWorkspace {
             ? `${failures[0].item?.name || failures[0].item?.id || '资源'}: ${failures[0].message}`
             : '';
 
-        if (foundUpdates > 0 && failures.length > 0) {
+        if (cancelled) {
+            this.notify('info', `已取消检查（已完成 ${checked}/${boundList.length}）`);
+        } else if (foundUpdates > 0 && failures.length > 0) {
             this.notify('warning', `发现 ${foundUpdates} 个可更新；另有 ${failures.length} 个失败（${firstFailure}）`);
         } else if (foundUpdates > 0) {
             this.notify('success', `检查完成：发现 ${foundUpdates} 个资源有新版本可更新`);
@@ -437,6 +687,14 @@ export class ResourceHubWorkspace {
         const context = this.getContext?.();
 
         this.isBusy = true;
+        this.activity = {
+            text: `正在写入${TYPE_LABELS[targetType] || '资源'}...`,
+            subtext: inspection.name || '',
+            loadedBytes: 0,
+            totalBytes: 0,
+            indeterminate: true,
+            cancellable: false,
+        };
         this.render();
 
         try {
@@ -514,6 +772,7 @@ export class ResourceHubWorkspace {
             this.notify('error', `更新失败: ${err.message}`);
         } finally {
             this.isBusy = false;
+            this.activity = null;
             this.render();
         }
     }
@@ -533,11 +792,17 @@ export class ResourceHubWorkspace {
         this.root.replaceChildren();
 
         const shell = createEl('div', 'trh-shell');
+        const activityBar = createEl('div', 'trh-activity-bar');
+        const toastHost = createEl('div', 'trh-toast-host');
         shell.append(
             this._renderTopBar(),
-            this._renderMainBody()
+            activityBar,
+            this._renderMainBody(),
+            toastHost
         );
         this.root.append(shell);
+        this._patchActivityBar();
+        this._patchToastHost();
 
         if (preserveScroll) {
             const stageEl = this.root.querySelector('.trh-stage-content');
@@ -601,10 +866,17 @@ export class ResourceHubWorkspace {
             urlInput.value = this.stagedUpdate.inspection.sourceUrl;
         }
 
-        const probeBtn = createEl('button', 'trh-btn trh-btn-accent', this.isBusy ? '解析中...' : '解析');
+        const probeBtn = createEl('button', 'trh-btn trh-btn-accent');
         probeBtn.type = 'submit';
         probeBtn.id = 'trh_global_probe_btn';
         probeBtn.disabled = this.isBusy;
+        if (this.isBusy) {
+            const spin = createIcon('fa-circle-notch');
+            spin.classList.add('fa-spin');
+            probeBtn.append(spin, createEl('span', '', '处理中'));
+        } else {
+            probeBtn.textContent = '解析';
+        }
 
         const fileInput = createEl('input');
         fileInput.type = 'file';
@@ -635,8 +907,10 @@ export class ResourceHubWorkspace {
         checkAllBtn.type = 'button';
         checkAllBtn.id = 'trh_check_all_btn';
         checkAllBtn.disabled = this.isBusy;
+        const checkIcon = createIcon('fa-arrows-rotate');
+        if (this.isBusy) checkIcon.classList.add('fa-spin');
         checkAllBtn.append(
-            createIcon('fa-arrows-rotate'),
+            checkIcon,
             createEl('span', 'trh-hide-xs', counts.updateCount > 0 ? `检查更新 (${counts.updateCount})` : '检查更新'),
             createEl('span', 'trh-show-xs-inline', counts.updateCount > 0 ? `更新(${counts.updateCount})` : '检查')
         );
@@ -851,11 +1125,24 @@ export class ResourceHubWorkspace {
         searchInput.type = 'search';
         searchInput.placeholder = '按名称、作者、标签或文件名筛选...';
         searchInput.value = this.searchQuery;
+        const clearSearchBtn = createEl('button', `trh-search-clear ${this.searchQuery ? '' : 'is-hidden'}`);
+        clearSearchBtn.type = 'button';
+        clearSearchBtn.id = 'trh_search_clear_btn';
+        clearSearchBtn.setAttribute('aria-label', '清空筛选');
+        clearSearchBtn.append(createIcon('fa-xmark'));
+        clearSearchBtn.addEventListener('click', () => {
+            this.searchQuery = '';
+            searchInput.value = '';
+            clearSearchBtn.classList.add('is-hidden');
+            this._rerenderGridOnly(gridContainer);
+            searchInput.focus();
+        });
         searchInput.addEventListener('input', (e) => {
             this.searchQuery = e.target.value;
+            clearSearchBtn.classList.toggle('is-hidden', !this.searchQuery);
             this._rerenderGridOnly(gridContainer);
         });
-        searchWrap.append(searchInput);
+        searchWrap.append(searchInput, clearSearchBtn);
 
         const filterPills = createEl('div', 'trh-filter-pills');
         const filters = [
@@ -887,6 +1174,17 @@ export class ResourceHubWorkspace {
     _rerenderGridOnly(container) {
         container.replaceChildren();
         const items = this._getFilteredItems();
+
+        if (this.isLoadingCatalog && items.length === 0) {
+            const isCardGrid = this.activeTab === 'character';
+            const skeletonList = createEl('div', isCardGrid ? 'trh-character-grid' : 'trh-resource-list');
+            const count = isCardGrid ? 6 : 5;
+            for (let i = 0; i < count; i++) {
+                skeletonList.append(createEl('div', isCardGrid ? 'trh-skeleton-card' : 'trh-skeleton-row'));
+            }
+            container.append(skeletonList);
+            return;
+        }
 
         if (items.length === 0) {
             const empty = createEl('div', 'trh-empty-state');
@@ -920,13 +1218,17 @@ export class ResourceHubWorkspace {
         card.dataset.id = item.id;
 
         // 立绘封面区
-        const portrait = createEl('div', 'trh-char-portrait');
+        const portrait = createEl('div', 'trh-char-portrait is-loading');
         const img = createEl('img', 'trh-char-img');
         img.src = item.avatarUrl;
         img.alt = item.name;
         img.loading = 'lazy';
+        img.addEventListener('load', () => {
+            portrait.classList.remove('is-loading');
+        });
         img.addEventListener('error', () => {
             img.style.display = 'none';
+            portrait.classList.remove('is-loading');
             portrait.classList.add('is-fallback');
         });
         portrait.append(img);
@@ -976,6 +1278,7 @@ export class ResourceHubWorkspace {
         if (item.binding?.sourceUrl) {
             const quickUpdateBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-accent', '拉取更新');
             quickUpdateBtn.type = 'button';
+            quickUpdateBtn.disabled = this.isBusy;
             quickUpdateBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.selected = { type: 'character', id: item.id };
@@ -1046,7 +1349,9 @@ export class ResourceHubWorkspace {
         if (item.binding?.sourceUrl) {
             let host = '已绑源';
             try { host = new URL(item.binding.sourceUrl).hostname; } catch {}
-            sub.append(createEl('span', 'trh-mono-inline', `${host} · ${formatTime(item.binding.lastUpdatedAt)}`));
+            const sourceBadge = createEl('span', 'trh-mono-inline', `${host} · ${formatTime(item.binding.lastUpdatedAt)}`);
+            sourceBadge.title = item.binding.sourceUrl;
+            sub.append(sourceBadge);
         }
 
         info.append(head, sub);
@@ -1055,6 +1360,7 @@ export class ResourceHubWorkspace {
         if (type === 'preset' && !item.isCurrent) {
             const useBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-ghost', '设为当前');
             useBtn.type = 'button';
+            useBtn.disabled = this.isBusy;
             useBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
                 await PlatformAdapter.activatePreset(this.getContext?.(), item.name);
@@ -1071,6 +1377,7 @@ export class ResourceHubWorkspace {
                 item.isGlobalActive ? '取消全局' : '全局启用'
             );
             toggleBtn.type = 'button';
+            toggleBtn.disabled = this.isBusy;
             toggleBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
                 await PlatformAdapter.toggleGlobalWorldbook(this.getContext?.(), item.name, !item.isGlobalActive);
@@ -1082,6 +1389,7 @@ export class ResourceHubWorkspace {
         if (item.binding?.sourceUrl) {
             const pullBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-accent', '拉取更新');
             pullBtn.type = 'button';
+            pullBtn.disabled = this.isBusy;
             pullBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.selected = { type, id: item.id };

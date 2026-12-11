@@ -230,3 +230,50 @@ test('fetchAndInspectUrl falls back from failed mirror to directUrl, then host /
         /直连: Failed to fetch；宿主 \/proxy 代理返回 HTTP 404/
     );
 });
+
+test('fetchAndInspectUrl emits streaming download progress and supports AbortSignal cancellation', async () => {
+    const pngBytes = encodePngCharacterCard(MINIMAL_1X1_PNG, {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: { name: '流式卡片', first_mes: 'hi', character_version: '1.2' },
+    });
+    const half = Math.floor(pngBytes.length / 2);
+    const stream = new ReadableStream({
+        start(controller) {
+            controller.enqueue(pngBytes.subarray(0, half));
+            controller.enqueue(pngBytes.subarray(half));
+            controller.close();
+        },
+    });
+
+    const events = [];
+    const res = await fetchAndInspectUrl('https://cdn.example.com/cards/Stream.png', {
+        allowHostProxy: false,
+        onProgress: (ev) => events.push(ev),
+        fetchImpl: async () => new Response(stream, {
+            status: 200,
+            headers: { 'Content-Length': String(pngBytes.length) },
+        }),
+    });
+
+    assert.equal(res.name, '流式卡片');
+    assert.ok(events.some(e => e.phase === 'connecting'));
+    assert.ok(events.some(e => e.phase === 'downloading' && e.loadedBytes === pngBytes.length && e.totalBytes === pngBytes.length));
+    assert.ok(events.some(e => e.phase === 'parsing'));
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+        () => fetchAndInspectUrl('https://cdn.example.com/cards/Abort.png', {
+            allowHostProxy: false,
+            signal: ac.signal,
+            fetchImpl: async (_url, init) => {
+                if (init?.signal?.aborted) {
+                    throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+                }
+                return new Response(pngBytes, { status: 200 });
+            },
+        }),
+        /请求已取消/
+    );
+});

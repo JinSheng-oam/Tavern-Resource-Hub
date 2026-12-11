@@ -413,7 +413,61 @@ export async function inspectResourceBytes(payload, { fileName = '', sourceUrl =
     };
 }
 
-async function downloadCandidateBytes(activeFetch, requestUrl, signal = null) {
+async function readResponseBytesWithProgress(response, { signal = null, onProgress = null, label = '', url = '' } = {}) {
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    const totalBytes = contentLengthHeader ? Number(contentLengthHeader) || 0 : 0;
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+        onProgress?.({ phase: 'downloading', label, url, loadedBytes: 0, totalBytes });
+        const ab = await response.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        onProgress?.({ phase: 'downloading', label, url, loadedBytes: bytes.length, totalBytes: totalBytes || bytes.length });
+        return bytes;
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let loadedBytes = 0;
+    let lastEmitAt = 0;
+    let lastEmitBytes = 0;
+
+    onProgress?.({ phase: 'downloading', label, url, loadedBytes: 0, totalBytes });
+
+    try {
+        while (true) {
+            if (signal?.aborted) {
+                await reader.cancel().catch(() => {});
+                throw Object.assign(new Error('请求已取消'), { name: 'AbortError', isAbort: true });
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+                chunks.push(value);
+                loadedBytes += value.byteLength;
+                const now = Date.now();
+                if (now - lastEmitAt >= 80 || loadedBytes - lastEmitBytes >= 65536) {
+                    lastEmitAt = now;
+                    lastEmitBytes = loadedBytes;
+                    onProgress?.({ phase: 'downloading', label, url, loadedBytes, totalBytes });
+                }
+            }
+        }
+    } finally {
+        reader.releaseLock?.();
+    }
+
+    onProgress?.({ phase: 'downloading', label, url, loadedBytes, totalBytes: totalBytes || loadedBytes });
+
+    const out = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return out;
+}
+
+async function downloadCandidateBytes(activeFetch, candidate, { signal = null, onProgress = null } = {}) {
     const init = {
         method: 'GET',
         cache: 'no-store',
@@ -422,9 +476,9 @@ async function downloadCandidateBytes(activeFetch, requestUrl, signal = null) {
 
     let response;
     try {
-        response = await activeFetch(requestUrl, init);
+        response = await activeFetch(candidate.url, init);
     } catch (err) {
-        if (err?.name === 'AbortError') {
+        if (err?.name === 'AbortError' || signal?.aborted) {
             throw Object.assign(new Error('请求已取消'), { isAbort: true });
         }
         throw Object.assign(new Error(err?.message || '网络请求失败'), { kind: 'network' });
@@ -438,10 +492,14 @@ async function downloadCandidateBytes(activeFetch, requestUrl, signal = null) {
     }
 
     try {
-        const ab = await response.arrayBuffer();
-        return new Uint8Array(ab);
+        return await readResponseBytesWithProgress(response, {
+            signal,
+            onProgress,
+            label: candidate.label,
+            url: candidate.url,
+        });
     } catch (err) {
-        if (err?.name === 'AbortError') {
+        if (err?.isAbort || err?.name === 'AbortError' || signal?.aborted) {
             throw Object.assign(new Error('请求已取消'), { isAbort: true });
         }
         throw Object.assign(new Error(err?.message || '读取响应数据中断'), { kind: 'body' });
@@ -502,13 +560,22 @@ async function downloadWithFallbacks(directUrl, resolvedUrl, {
     activeFetch,
     canTryHostProxy,
     signal,
+    onProgress = null,
 }) {
     const candidates = buildFetchCandidates(directUrl, resolvedUrl, canTryHostProxy);
     const attempts = [];
 
-    for (const candidate of candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        onProgress?.({
+            phase: 'connecting',
+            label: candidate.label,
+            url: candidate.url,
+            attemptIndex: i + 1,
+            attemptCount: candidates.length,
+        });
         try {
-            return await downloadCandidateBytes(activeFetch, candidate.url, signal);
+            return await downloadCandidateBytes(activeFetch, candidate, { signal, onProgress });
         } catch (err) {
             if (err?.isAbort) {
                 throw err;
@@ -533,12 +600,14 @@ async function downloadWithFallbacks(directUrl, resolvedUrl, {
  * @param {Function} [options.fetchImpl]
  * @param {boolean} [options.allowHostProxy]
  * @param {AbortSignal} [options.signal]
+ * @param {Function} [options.onProgress]
  */
 export async function fetchAndInspectUrl(rawUrl, {
     githubMirrorPrefix = '',
     fetchImpl = null,
     allowHostProxy = null,
     signal = null,
+    onProgress = null,
 } = {}) {
     const activeFetch = fetchImpl || globalThis.fetch;
     if (typeof activeFetch !== 'function') {
@@ -554,7 +623,10 @@ export async function fetchAndInspectUrl(rawUrl, {
         activeFetch,
         canTryHostProxy,
         signal,
+        onProgress,
     });
+
+    onProgress?.({ phase: 'parsing', loadedBytes: bytes.length, totalBytes: bytes.length });
 
     try {
         const inspection = await inspectResourceBytes(bytes, {
@@ -570,11 +642,14 @@ export async function fetchAndInspectUrl(rawUrl, {
             const lfsMediaUrl = resolveGitLfsMediaUrl(urlInfo.directUrl);
             if (lfsMediaUrl && lfsMediaUrl !== urlInfo.directUrl) {
                 const lfsInfo = normalizeResourceUrl(lfsMediaUrl, { githubMirrorPrefix });
+                onProgress?.({ phase: 'lfs', label: 'Git LFS', url: lfsInfo.resolvedUrl });
                 bytes = await downloadWithFallbacks(lfsInfo.directUrl, lfsInfo.resolvedUrl, {
                     activeFetch,
                     canTryHostProxy,
                     signal,
+                    onProgress,
                 });
+                onProgress?.({ phase: 'parsing', loadedBytes: bytes.length, totalBytes: bytes.length });
                 const inspection = await inspectResourceBytes(bytes, {
                     fileName: urlInfo.suggestedFilename,
                     sourceUrl: urlInfo.originalUrl,

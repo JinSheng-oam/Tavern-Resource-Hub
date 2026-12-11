@@ -361,7 +361,25 @@ export async function fetchAndInspectUrl(rawUrl, {
         if (err?.name === 'AbortError') {
             throw new Error('请求已取消');
         }
-        throw new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${err.message}`);
+        const canTryHostProxy = typeof window !== 'undefined'
+            && Boolean(globalThis.SillyTavern)
+            && fetchImpl === globalThis.fetch;
+        if (canTryHostProxy) {
+            try {
+                response = await fetchImpl(`/proxy/${encodeURIComponent(urlInfo.resolvedUrl)}`, {
+                    method: 'GET',
+                    cache: 'no-store',
+                    signal,
+                });
+            } catch (proxyErr) {
+                if (proxyErr?.name === 'AbortError') {
+                    throw new Error('请求已取消');
+                }
+                throw new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${err.message}`);
+            }
+        } else {
+            throw new Error(`拉取链接失败（可能受跨域 CORS 或网络阻断影响）: ${err.message}`);
+        }
     }
 
     if (!response.ok) {

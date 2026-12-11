@@ -390,6 +390,20 @@ const server = createServer(async (req, res) => {
             return;
         }
 
+        if (url.pathname === '/remote/NarrativePro_v4.json') {
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({
+                name: '破限叙事文风 Pro v4.0',
+                version: '4.0',
+                temperature: 0.95,
+                openai_max_context: 128000,
+                prompts: [
+                    { identifier: 'main', name: '核心叙事指令', role: 'system', content: 'v4.0 叙事提示词。', enabled: true },
+                ],
+            }));
+            return;
+        }
+
         if (url.pathname.startsWith('/api/')) {
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true }));
@@ -634,6 +648,62 @@ try {
 
     await evaluate(`document.querySelector('.trh-nav-item[data-tab="preset"]').click(); new Promise(r => setTimeout(r, 120))`);
     await captureScreenshot('trh-presets-mobile.png');
+
+    // 在手机端测试预设更新（带版本号与可选更名）：先不勾选更名、再测试勾选“更新名称为...”并检查单行文案布局
+    await evaluate(`(async () => {
+        const input = document.getElementById('trh_global_url_input');
+        input.value = location.origin + '/remote/NarrativePro_v4.json';
+        document.getElementById('trh_global_probe_btn').click();
+        for (let i = 0; i < 50; i++) {
+            if (document.getElementById('trh_confirm_staged_update_btn')) break;
+            await new Promise(r => setTimeout(r, 40));
+        }
+        const inplaceBtn = Array.from(document.querySelectorAll('.trh-mode-btn')).find(b => b.textContent.includes('原地更新'));
+        if (inplaceBtn && !inplaceBtn.classList.contains('is-active')) {
+            inplaceBtn.click();
+            await new Promise(r => setTimeout(r, 80));
+        }
+        const sel = document.getElementById('trh_staged_target_select');
+        if (sel) {
+            sel.value = '破限叙事文风 Pro';
+            sel.dispatchEvent(new Event('change'));
+            await new Promise(r => setTimeout(r, 80));
+        }
+    })()`);
+
+    const mobileStagedCheck = await evaluate(`(() => {
+        const nameCb = document.getElementById('trh_opt_updateName');
+        const modeBtns = Array.from(document.querySelectorAll('.trh-mode-btn'));
+        const singleLineButtons = modeBtns.every(btn => btn.getBoundingClientRect().height <= 36);
+        const checkboxRows = Array.from(document.querySelectorAll('.trh-checkbox-row'));
+        const singleLineCheckboxes = checkboxRows.every(row => row.getBoundingClientRect().height <= 28);
+        return {
+            hasUpdateNameOption: Boolean(nameCb),
+            singleLineButtons,
+            singleLineCheckboxes,
+            horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+    })()`);
+    assert.deepEqual(mobileStagedCheck, {
+        hasUpdateNameOption: true,
+        singleLineButtons: true,
+        singleLineCheckboxes: true,
+        horizontalOverflow: false,
+    });
+
+    await evaluate(`(async () => {
+        const nameCb = document.getElementById('trh_opt_updateName');
+        nameCb.checked = true;
+        nameCb.dispatchEvent(new Event('change'));
+        document.getElementById('trh_confirm_staged_update_btn').click();
+        for (let i = 0; i < 50; i++) {
+            if (!document.getElementById('trh_confirm_staged_update_btn')) break;
+            await new Promise(r => setTimeout(r, 40));
+        }
+    })()`);
+    assert.equal(await evaluate(`Boolean(window.SillyTavern.getContext().presets['破限叙事文风 Pro v4.0'])`), true);
+    assert.equal(await evaluate(`window.SillyTavern.getContext().presets['破限叙事文风 Pro v4.0'].version`), '4.0');
+    await evaluate(`document.querySelector('.trh-mobile-sheet-close')?.click(); new Promise(r => setTimeout(r, 80))`);
 
     // 在手机端打开预设内部编辑器，验证底部分页切换与截图布局
     await evaluate(`document.querySelector('.trh-resource-row').click(); new Promise(r => setTimeout(r, 80))`);

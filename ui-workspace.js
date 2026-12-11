@@ -263,10 +263,26 @@ export class ResourceHubWorkspace {
         if (preferredTarget && preferredTarget.type === type && preferredTarget.id) {
             targetId = preferredTarget.id;
         } else if (inspection.sourceUrl) {
-            const boundMatch = this.store.findBindingByUrl(
-                inspection.urlInfo?.resolvedUrl || inspection.sourceUrl,
-                inspection.sourceUrl
-            );
+            const candidateUrls = [
+                inspection.urlInfo?.resolvedUrl,
+                inspection.sourceUrl,
+            ].filter(Boolean);
+            let boundMatch = this.store.findBindingByUrl(candidateUrls);
+            if (!boundMatch) {
+                for (const bound of this.store.listBoundResources(type)) {
+                    try {
+                        const resolvedBound = normalizeResourceUrl(bound.sourceUrl, {
+                            githubMirrorPrefix: this.store.state.githubMirrorPrefix,
+                        }).resolvedUrl;
+                        if (candidateUrls.includes(resolvedBound)) {
+                            boundMatch = { type: bound.type, id: bound.id, binding: bound };
+                            break;
+                        }
+                    } catch {
+                        // Ignore invalid stored URL
+                    }
+                }
+            }
             if (boundMatch && boundMatch.type === type && list.some(item => item.id === boundMatch.id)) {
                 targetId = boundMatch.id;
             }
@@ -305,10 +321,11 @@ export class ResourceHubWorkspace {
 
     async _computePreviewForTarget(type, targetId, inspection) {
         const context = this.getContext?.();
+        const targetItem = (this.catalog[type] || []).find(item => item.id === targetId);
         try {
             let localData = null;
             if (type === 'character') {
-                const full = await PlatformAdapter.getCharacterFullData(context, targetId);
+                const full = await PlatformAdapter.getCharacterFullData(context, targetId, { fetchImpl: this.fetchImpl });
                 localData = full.charObj;
             } else if (type === 'preset') {
                 localData = await PlatformAdapter.getPresetFullData(context, targetId, { fetchImpl: this.fetchImpl });
@@ -320,6 +337,7 @@ export class ResourceHubWorkspace {
                     type,
                     localData,
                     remoteInspection: inspection,
+                    localName: targetItem?.name || targetId,
                 });
             }
         } catch {
@@ -413,7 +431,7 @@ export class ResourceHubWorkspace {
                     });
                     this.selected = { type: 'character', id: res.id };
                     const wbMsg = res.syncedWorldbookName ? `（已同步世界书: ${res.syncedWorldbookName}）` : '';
-                    this.notify('success', `角色卡 [${res.name}] 已原地更新，聊天记录与绑定已保留${wbMsg}`);
+                    this.notify('success', `角色卡 [${res.name}] 已更新${wbMsg}`);
                 } else {
                     const imported = await PlatformAdapter.importNewCharacterToHost(context, inspection, {
                         fetchImpl: this.fetchImpl,
@@ -430,11 +448,11 @@ export class ResourceHubWorkspace {
                         });
                     }
                     this.selected = { type: 'character', id: imported.avatarId };
-                    this.notify('success', `已导入新角色卡: ${imported.name}`);
+                    this.notify('success', `已导入角色卡: ${imported.name}`);
                 }
             } else if (targetType === 'preset') {
                 const finalName = mode === 'inplace' && targetId ? targetId : (inspection.name || '导入预设');
-                await UpdateEngine.updatePresetInPlace({
+                const res = await UpdateEngine.updatePresetInPlace({
                     context,
                     store: this.store,
                     presetName: finalName,
@@ -442,8 +460,14 @@ export class ResourceHubWorkspace {
                     options,
                     fetchImpl: this.fetchImpl,
                 });
-                this.selected = { type: 'preset', id: finalName };
-                this.notify('success', `预设 [${finalName}] 已${mode === 'inplace' ? '原地更新（API 连接已保护）' : '成功导入'}`);
+                this.selected = { type: 'preset', id: res.id };
+                const renameNote = res.previousName ? `（已更名为 ${res.name}）` : '';
+                this.notify(
+                    'success',
+                    mode === 'inplace'
+                        ? `预设 [${res.name}] 已更新${renameNote}`
+                        : `已导入预设: ${res.name}`
+                );
             } else if (targetType === 'worldbook') {
                 const finalName = mode === 'inplace' && targetId ? targetId : (inspection.name || '导入世界书');
                 const res = await UpdateEngine.updateWorldbookInPlace({
@@ -454,8 +478,9 @@ export class ResourceHubWorkspace {
                     options,
                     fetchImpl: this.fetchImpl,
                 });
-                this.selected = { type: 'worldbook', id: finalName };
-                this.notify('success', `世界书 [${finalName}] 已更新（共 ${res.entryCount} 条词条）`);
+                this.selected = { type: 'worldbook', id: res.id };
+                const renameNote = res.previousName ? `（已更名为 ${res.name}）` : '';
+                this.notify('success', `世界书 [${res.name}] 已更新（${res.entryCount} 条）${renameNote}`);
             }
 
             this.stagedUpdate = null;
@@ -546,12 +571,12 @@ export class ResourceHubWorkspace {
         urlInput.type = 'text';
         urlInput.inputMode = 'url';
         urlInput.id = 'trh_global_url_input';
-        urlInput.placeholder = '粘贴资源链接（支持带中文说明自动提取链接，GitHub 自动转 Raw）...';
+        urlInput.placeholder = '粘贴链接（支持 GitHub / 含说明文本）...';
         if (this.stagedUpdate?.inspection?.sourceUrl) {
             urlInput.value = this.stagedUpdate.inspection.sourceUrl;
         }
 
-        const probeBtn = createEl('button', 'trh-btn trh-btn-accent', this.isBusy ? '解析中...' : '解析链接');
+        const probeBtn = createEl('button', 'trh-btn trh-btn-accent', this.isBusy ? '解析中...' : '解析');
         probeBtn.type = 'submit';
         probeBtn.id = 'trh_global_probe_btn';
         probeBtn.disabled = this.isBusy;
@@ -587,7 +612,7 @@ export class ResourceHubWorkspace {
         checkAllBtn.disabled = this.isBusy;
         checkAllBtn.append(
             createIcon('fa-arrows-rotate'),
-            createEl('span', 'trh-hide-xs', counts.updateCount > 0 ? `检查更新 (${counts.updateCount})` : '检查已绑定更新'),
+            createEl('span', 'trh-hide-xs', counts.updateCount > 0 ? `检查更新 (${counts.updateCount})` : '检查更新'),
             createEl('span', 'trh-show-xs-inline', counts.updateCount > 0 ? `更新(${counts.updateCount})` : '检查')
         );
         checkAllBtn.addEventListener('click', () => this.checkAllBoundUpdates());
@@ -691,9 +716,9 @@ export class ResourceHubWorkspace {
 
         const navItems = [
             { id: 'character', label: '角色卡', icon: 'fa-id-badge', count: counts.characterCount },
-            { id: 'preset', label: '对话预设', icon: 'fa-sliders', count: counts.presetCount },
+            { id: 'preset', label: '预设', icon: 'fa-sliders', count: counts.presetCount },
             { id: 'worldbook', label: '世界书', icon: 'fa-book-atlas', count: counts.worldbookCount },
-            { id: 'bound', label: '已绑定更新源', icon: 'fa-cloud-arrow-down', count: counts.boundCount, badge: counts.updateCount },
+            { id: 'bound', label: '更新源', icon: 'fa-cloud-arrow-down', count: counts.boundCount, badge: counts.updateCount },
         ];
 
         const sectionLabel = createEl('div', 'trh-nav-section-title', '资源分类');
@@ -810,10 +835,10 @@ export class ResourceHubWorkspace {
         const filterPills = createEl('div', 'trh-filter-pills');
         const filters = [
             { id: 'all', label: '全部' },
-            { id: 'bound', label: '已绑定链接' },
+            { id: 'bound', label: '已绑源' },
             { id: 'updates', label: '有更新' },
-            { id: 'helper', label: '含助手脚本/正则' },
-            { id: 'active', label: '当前使用中' },
+            { id: 'helper', label: '含脚本' },
+            { id: 'active', label: '使用中' },
         ];
         for (const f of filters) {
             const pill = createEl('button', `trh-filter-pill ${this.activeFilter === f.id ? 'is-active' : ''}`, f.label);
@@ -994,9 +1019,9 @@ export class ResourceHubWorkspace {
         }
 
         if (item.binding?.sourceUrl) {
-            let host = '已绑定源';
+            let host = '已绑源';
             try { host = new URL(item.binding.sourceUrl).hostname; } catch {}
-            sub.append(createEl('span', 'trh-mono-inline', `源: ${host} · ${formatTime(item.binding.lastUpdatedAt)}`));
+            sub.append(createEl('span', 'trh-mono-inline', `${host} · ${formatTime(item.binding.lastUpdatedAt)}`));
         }
 
         info.append(head, sub);
@@ -1102,7 +1127,7 @@ export class ResourceHubWorkspace {
         const editBtn = createEl('button', 'trh-btn trh-btn-sm trh-btn-subtle trh-btn-block');
         editBtn.type = 'button';
         editBtn.id = 'trh_open_editor_btn';
-        editBtn.append(createIcon('fa-pen-to-square'), createEl('span', '', `查看与编辑${TYPE_LABELS[type]}内部数据`));
+        editBtn.append(createIcon('fa-pen-to-square'), createEl('span', '', '编辑内部数据'));
         editBtn.addEventListener('click', () => {
             this.dataEditor.open({
                 type,
@@ -1116,19 +1141,20 @@ export class ResourceHubWorkspace {
         // 若有更新前快照，提供一键回滚卡片
         if (snapshot) {
             const rollbackBar = createEl('div', 'trh-rollback-banner');
-            const rbText = createEl('span', '', `存在 ${formatTime(snapshot.savedAt)} 的更新前备份`);
+            const rbText = createEl('span', '', `备份于 ${formatTime(snapshot.savedAt)}`);
             const rbBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-ghost', '一键回滚');
             rbBtn.type = 'button';
             rbBtn.addEventListener('click', async () => {
                 try {
-                    await UpdateEngine.rollbackResource({
+                    const rbRes = await UpdateEngine.rollbackResource({
                         context: this.getContext?.(),
                         store: this.store,
                         type,
                         id,
                         fetchImpl: this.fetchImpl,
                     });
-                    this.notify('success', `[${item.name}] 已回滚至更新前版本`);
+                    this.selected = { type, id: rbRes.id };
+                    this.notify('success', `[${rbRes.id}] 已回滚至更新前版本`);
                     await this.refreshCatalog();
                 } catch (err) {
                     this.notify('error', `回滚失败: ${err.message}`);
@@ -1143,17 +1169,17 @@ export class ResourceHubWorkspace {
         // 2. 更新源链接绑定卡片
         const urlSection = createEl('section', 'trh-inspector-section');
         const urlHead = createEl('div', 'trh-section-head');
-        urlHead.append(createIcon('fa-link'), createEl('h3', '', '更新源链接绑定 (支持直链与 GitHub)'));
+        urlHead.append(createIcon('fa-link'), createEl('h3', '', '更新源链接'));
 
         const urlInput = createEl('input', 'trh-input');
         urlInput.type = 'text';
         urlInput.inputMode = 'url';
         urlInput.id = 'trh_inspector_url_input';
-        urlInput.placeholder = `粘贴该${TYPE_LABELS[type]}的链接（支持带中文说明自动提取）...`;
+        urlInput.placeholder = '粘贴链接（支持 GitHub / 含说明文本）...';
         urlInput.value = binding?.sourceUrl || '';
 
         const btnRow = createEl('div', 'trh-btn-row');
-        const saveBindBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-sm', '保存绑定链接');
+        const saveBindBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-sm', '保存链接');
         saveBindBtn.type = 'button';
         saveBindBtn.addEventListener('click', () => {
             const val = urlInput.value.trim();
@@ -1175,7 +1201,7 @@ export class ResourceHubWorkspace {
             }
         });
 
-        const pullNowBtn = createEl('button', 'trh-btn trh-btn-accent trh-btn-sm', '从链接拉取并更新');
+        const pullNowBtn = createEl('button', 'trh-btn trh-btn-accent trh-btn-sm', '拉取更新');
         pullNowBtn.type = 'button';
         pullNowBtn.id = 'trh_inspector_pull_btn';
         pullNowBtn.disabled = this.isBusy;
@@ -1229,8 +1255,8 @@ export class ResourceHubWorkspace {
 
         if (!isConfirming) {
             const row = createEl('div', 'trh-danger-row');
-            row.append(createEl('span', 'trh-text-muted', `移除此${TYPE_LABELS[type]}`));
-            const delBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-danger', `删除${TYPE_LABELS[type]}`);
+            row.append(createEl('span', 'trh-text-muted', `移除${TYPE_LABELS[type]}`));
+            const delBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-danger', '删除');
             delBtn.type = 'button';
             delBtn.id = 'trh_delete_resource_btn';
             delBtn.disabled = this.isBusy;
@@ -1245,8 +1271,8 @@ export class ResourceHubWorkspace {
 
         const confirmBox = createEl('div', 'trh-delete-confirm');
         confirmBox.append(
-            createEl('div', 'trh-delete-confirm-title', `确认删除${TYPE_LABELS[type]}「${item.name}」？`),
-            createEl('div', 'trh-delete-confirm-hint', '此操作会从酒馆中移除该资源并清除关联更新源，删除后无法通过本地快照恢复。')
+            createEl('div', 'trh-delete-confirm-title', `确认删除「${item.name}」？`),
+            createEl('div', 'trh-delete-confirm-hint', '将从酒馆移除该资源并清除绑定，无法恢复。')
         );
 
         if (type === 'character') {
@@ -1258,7 +1284,7 @@ export class ResourceHubWorkspace {
             cb.addEventListener('change', () => {
                 if (this.pendingDelete) this.pendingDelete.deleteChats = cb.checked;
             });
-            cbLabel.append(cb, createEl('span', '', '同时删除该角色的历史聊天记录'));
+            cbLabel.append(cb, createEl('span', '', '同时删除历史聊天'));
             confirmBox.append(cbLabel);
         }
 
@@ -1323,14 +1349,14 @@ export class ResourceHubWorkspace {
 
         // 主世界书选择
         const wbField = createEl('div', 'trh-field-group');
-        wbField.append(createEl('label', 'trh-field-label', '绑定主世界书 (Primary Worldbook)'));
+        wbField.append(createEl('label', 'trh-field-label', '主世界书'));
         const wbSelect = createEl('select', 'trh-select');
-        const emptyOpt = createEl('option', '', '— 未绑定主世界书 —');
+        const emptyOpt = createEl('option', '', '— 未绑定 —');
         emptyOpt.value = '';
         wbSelect.append(emptyOpt);
 
         for (const wb of this.catalog.worldbook) {
-            const opt = createEl('option', '', `${wb.name} (${wb.entryCount} 词条)`);
+            const opt = createEl('option', '', `${wb.name} (${wb.entryCount})`);
             opt.value = wb.name;
             if (wb.name === charItem.worldbookPrimary) opt.selected = true;
             wbSelect.append(opt);
@@ -1356,9 +1382,9 @@ export class ResourceHubWorkspace {
         if (charItem.hasEmbeddedBook) {
             const extractRow = createEl('div', 'trh-embedded-book-bar');
             extractRow.append(
-                createEl('span', '', `含内置世界书: ${charItem.embeddedBookName || `${charItem.name}_World`}`)
+                createEl('span', '', `内置世界书: ${charItem.embeddedBookName || `${charItem.name}_World`}`)
             );
-            const extractBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '提取并同步到世界书');
+            const extractBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '提取同步');
             extractBtn.type = 'button';
             extractBtn.addEventListener('click', async () => {
                 try {
@@ -1388,10 +1414,10 @@ export class ResourceHubWorkspace {
 
         // 关联推荐预设
         const presetField = createEl('div', 'trh-field-group');
-        presetField.append(createEl('label', 'trh-field-label', '关联配套预设（可一键切换）'));
+        presetField.append(createEl('label', 'trh-field-label', '关联预设'));
         const presetRow = createEl('div', 'trh-input-row');
         const presetSelect = createEl('select', 'trh-select');
-        const noPresetOpt = createEl('option', '', '— 未指定关联预设 —');
+        const noPresetOpt = createEl('option', '', '— 未关联 —');
         noPresetOpt.value = '';
         presetSelect.append(noPresetOpt);
 
@@ -1407,13 +1433,13 @@ export class ResourceHubWorkspace {
             this.render();
         });
 
-        const applyPresetBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-sm', '启用该预设');
+        const applyPresetBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-sm', '启用');
         applyPresetBtn.type = 'button';
         applyPresetBtn.disabled = !linkedPreset;
         applyPresetBtn.addEventListener('click', async () => {
             if (!linkedPreset) return;
             await PlatformAdapter.activatePreset(this.getContext?.(), linkedPreset);
-            this.notify('success', `已为角色 [${charItem.name}] 启用预设: ${linkedPreset}`);
+            this.notify('success', `已为 [${charItem.name}] 启用预设: ${linkedPreset}`);
             await this.refreshCatalog();
         });
 
@@ -1425,15 +1451,15 @@ export class ResourceHubWorkspace {
         // B. 酒馆助手脚本与正则概览
         const scriptSec = createEl('section', 'trh-inspector-section');
         const scriptHead = createEl('div', 'trh-section-head');
-        scriptHead.append(createIcon('fa-code'), createEl('h3', '', '内置脚本、正则与设定概览'));
+        scriptHead.append(createIcon('fa-code'), createEl('h3', '', '内容概览'));
         scriptSec.append(scriptHead);
 
         const statsGrid = createEl('div', 'trh-stats-grid');
         statsGrid.append(
-            this._createStatBox('开场白数量', String(charItem.greetingCount)),
+            this._createStatBox('开场白', String(charItem.greetingCount)),
             this._createStatBox('局部正则', String(charItem.regexCount)),
-            this._createStatBox('酒馆助手脚本', String(charItem.helperScriptCount)),
-            this._createStatBox('当前会话文件', charItem.chat || '默认')
+            this._createStatBox('助手脚本', String(charItem.helperScriptCount)),
+            this._createStatBox('当前会话', charItem.chat || '默认')
         );
         scriptSec.append(statsGrid);
         wrap.append(scriptSec);
@@ -1444,20 +1470,20 @@ export class ResourceHubWorkspace {
     _renderPresetDetailsSection(presetItem) {
         const sec = createEl('section', 'trh-inspector-section');
         const head = createEl('div', 'trh-section-head');
-        head.append(createIcon('fa-sliders'), createEl('h3', '', '预设参数与内置脚本概览'));
+        head.append(createIcon('fa-sliders'), createEl('h3', '', '预设概览'));
         sec.append(head);
 
         const statsGrid = createEl('div', 'trh-stats-grid');
         statsGrid.append(
-            this._createStatBox('提示词条目', `${presetItem.enabledPromptCount} 启用 / ${presetItem.promptCount} 总计`),
+            this._createStatBox('提示词', `${presetItem.enabledPromptCount} / ${presetItem.promptCount}`),
             this._createStatBox('采样温度', String(presetItem.temperature ?? '-')),
-            this._createStatBox('上下文上限', String(presetItem.maxContext ?? '-')),
-            this._createStatBox('助手脚本 / 正则', `${presetItem.helperScriptCount} 脚本 / ${presetItem.regexCount} 正则`)
+            this._createStatBox('上下文', String(presetItem.maxContext ?? '-')),
+            this._createStatBox('脚本 / 正则', `${presetItem.helperScriptCount} / ${presetItem.regexCount}`)
         );
         sec.append(statsGrid);
 
         if (!presetItem.isCurrent) {
-            const activateBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-block', '将此预设设为当前使用');
+            const activateBtn = createEl('button', 'trh-btn trh-btn-subtle trh-btn-block', '设为当前预设');
             activateBtn.type = 'button';
             activateBtn.addEventListener('click', async () => {
                 await PlatformAdapter.activatePreset(this.getContext?.(), presetItem.name);
@@ -1473,19 +1499,19 @@ export class ResourceHubWorkspace {
     _renderWorldbookDetailsSection(wbItem) {
         const sec = createEl('section', 'trh-inspector-section');
         const head = createEl('div', 'trh-section-head');
-        head.append(createIcon('fa-book-atlas'), createEl('h3', '', '世界书词条与绑定概览'));
+        head.append(createIcon('fa-book-atlas'), createEl('h3', '', '世界书概览'));
         sec.append(head);
 
         const statsGrid = createEl('div', 'trh-stats-grid');
         statsGrid.append(
-            this._createStatBox('启用词条 / 总词条', `${wbItem.enabledEntryCount} / ${wbItem.entryCount}`),
-            this._createStatBox('全局激活状态', wbItem.isGlobalActive ? '已全局启用' : '未全局启用')
+            this._createStatBox('启用 / 总词条', `${wbItem.enabledEntryCount} / ${wbItem.entryCount}`),
+            this._createStatBox('全局状态', wbItem.isGlobalActive ? '已全局启用' : '未启用')
         );
         sec.append(statsGrid);
 
         if (wbItem.boundCharacters?.length > 0) {
             const boundBox = createEl('div', 'trh-field-group');
-            boundBox.append(createEl('div', 'trh-field-label', '已绑定该世界书的角色卡'));
+            boundBox.append(createEl('div', 'trh-field-label', '关联角色卡'));
             const chipRow = createEl('div', 'trh-chip-wrap');
             for (const c of wbItem.boundCharacters) {
                 const chip = createEl('span', 'trh-meta-chip', `${c.name} (${c.isPrimary ? '主书' : '附加'})`);
@@ -1517,7 +1543,7 @@ export class ResourceHubWorkspace {
 
         const header = createEl('div', 'trh-staged-header');
         const headTopRow = createEl('div', 'trh-inspector-head-top');
-        const badge = createEl('span', 'trh-badge trh-badge-amber', `待确认 · ${TYPE_LABELS[targetType]}更新`);
+        const badge = createEl('span', 'trh-badge trh-badge-amber', `${TYPE_LABELS[targetType]}更新预览`);
         const mobileCloseBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-ghost trh-mobile-sheet-close');
         mobileCloseBtn.type = 'button';
         mobileCloseBtn.append(createIcon('fa-chevron-down'), createEl('span', '', '收起'));
@@ -1539,12 +1565,12 @@ export class ResourceHubWorkspace {
 
         // 1. 选择更新方式：原地更新现有资源 vs 导入为新资源
         const modeSec = createEl('section', 'trh-inspector-section');
-        modeSec.append(createEl('div', 'trh-field-label', '更新模式与目标资源'));
+        modeSec.append(createEl('div', 'trh-field-label', '更新方式'));
 
         const modeToggle = createEl('div', 'trh-mode-switch');
-        const inplaceBtn = createEl('button', `trh-mode-btn ${mode === 'inplace' ? 'is-active' : ''}`, '原地更新现有资源 (推荐)');
+        const inplaceBtn = createEl('button', `trh-mode-btn ${mode === 'inplace' ? 'is-active' : ''}`, '原地更新');
         inplaceBtn.type = 'button';
-        const createBtn = createEl('button', `trh-mode-btn ${mode === 'create' ? 'is-active' : ''}`, '作为新资源导入');
+        const createBtn = createEl('button', `trh-mode-btn ${mode === 'create' ? 'is-active' : ''}`, '导入为新资源');
         createBtn.type = 'button';
 
         inplaceBtn.addEventListener('click', async () => {
@@ -1588,18 +1614,18 @@ export class ResourceHubWorkspace {
         if (mode === 'inplace' && preview) {
             const diffSec = createEl('section', 'trh-inspector-section');
             const diffHead = createEl('div', 'trh-section-head');
-            diffHead.append(createIcon('fa-code-compare'), createEl('h3', '', '版本与内容差异对比'));
+            diffHead.append(createIcon('fa-code-compare'), createEl('h3', '', '差异对比'));
             diffSec.append(diffHead);
 
             const verLine = createEl(
                 'div',
                 'trh-diff-version-line',
-                `版本变化: ${preview.localVersion} → ${preview.remoteVersion}`
+                `版本: ${preview.localVersion} → ${preview.remoteVersion}`
             );
             diffSec.append(verLine);
 
             if (preview.isIdentical) {
-                diffSec.append(createEl('div', 'trh-diff-identical', '远端内容与本地完全一致（仍可强制覆盖重写）'));
+                diffSec.append(createEl('div', 'trh-diff-identical', '内容一致（仍可强制覆盖）'));
             } else if (preview.changedFields.length > 0) {
                 const list = createEl('ul', 'trh-diff-list');
                 for (const field of preview.changedFields) {
@@ -1614,14 +1640,15 @@ export class ResourceHubWorkspace {
         if (mode === 'inplace') {
             const protSec = createEl('section', 'trh-inspector-section');
             const protHead = createEl('div', 'trh-section-head');
-            protHead.append(createIcon('fa-shield-halved'), createEl('h3', '', '原地更新数据保护项'));
+            protHead.append(createIcon('fa-shield-halved'), createEl('h3', '', '更新选项'));
             protSec.append(protHead);
 
-            const checkboxes = this._getProtectionCheckboxes(targetType, inspection);
+            const checkboxes = this._getProtectionCheckboxes(targetType, inspection, targetId);
             for (const cb of checkboxes) {
                 const label = createEl('label', 'trh-checkbox-row');
                 const input = createEl('input');
                 input.type = 'checkbox';
+                input.id = `trh_opt_${cb.key}`;
                 input.checked = Boolean(options[cb.key]);
                 input.addEventListener('change', () => {
                     this.stagedUpdate.options[cb.key] = input.checked;
@@ -1645,7 +1672,7 @@ export class ResourceHubWorkspace {
         const confirmBtn = createEl(
             'button',
             'trh-btn trh-btn-accent',
-            this.isBusy ? '正在写入...' : (mode === 'inplace' ? '确认原地更新' : '确认导入新资源')
+            this.isBusy ? '写入中...' : (mode === 'inplace' ? '确认原地更新' : '确认导入')
         );
         confirmBtn.type = 'button';
         confirmBtn.id = 'trh_confirm_staged_update_btn';
@@ -1658,32 +1685,43 @@ export class ResourceHubWorkspace {
         return panel;
     }
 
-    _getProtectionCheckboxes(type, inspection) {
+    _getProtectionCheckboxes(type, inspection, targetId = '') {
+        const targetItem = (this.catalog[type] || []).find(item => item.id === targetId);
+        const currentName = String(targetItem?.name || targetId || '').trim();
+        const remoteName = String(inspection?.name || '').trim();
+        const nameDiffers = Boolean(remoteName && currentName && remoteName !== currentName);
+        const nameOption = nameDiffers
+            ? [{ key: 'updateName', label: `更新名称为「${remoteName}」` }]
+            : [];
+
         if (type === 'character') {
             const list = [
-                { key: 'preserveWorldbookBinding', label: '保留本地已绑定的世界书（不丢失原世界书关联）' },
-                { key: 'preserveHelperVariables', label: '保留酒馆助手脚本变量 (tavern_helper.variables)' },
-                { key: 'preserveFavorite', label: '保留本地收藏状态' },
-                { key: 'preserveFirstMessage', label: '保留本地现有开场白（不覆盖 first_mes）' },
-                { key: 'preserveRegexScripts', label: '保留本地现有局部正则脚本' },
+                ...nameOption,
+                { key: 'preserveWorldbookBinding', label: '保留本地世界书绑定' },
+                { key: 'preserveHelperVariables', label: '保留酒馆助手变量' },
+                { key: 'preserveFavorite', label: '保留收藏状态' },
+                { key: 'preserveFirstMessage', label: '保留本地开场白' },
+                { key: 'preserveRegexScripts', label: '保留本地局部正则' },
             ];
             if (inspection?.summary?.hasCharacterBook) {
-                list.splice(1, 0, {
+                list.splice(nameOption.length + 1, 0, {
                     key: 'syncEmbeddedWorldbook',
-                    label: `同步更新卡内自带的内置世界书 (${inspection.summary.characterBookName || 'Character Book'})`,
+                    label: `同步内置世界书 (${inspection.summary.characterBookName || '内置'})`,
                 });
             }
             return list;
         }
         if (type === 'preset') {
             return [
-                { key: 'protectConnectionFields', label: '保护本地 API 连接地址、来源与模型（防止断连）' },
-                { key: 'preserveHelperVariables', label: '保留预设内酒馆助手脚本变量 (tavern_helper.variables)' },
-                { key: 'preservePromptToggles', label: '保留本地同名提示词条目的启用/关闭开关状态' },
+                ...nameOption,
+                { key: 'protectConnectionFields', label: '保护本地 API 与模型配置' },
+                { key: 'preserveHelperVariables', label: '保留酒馆助手变量' },
+                { key: 'preservePromptToggles', label: '保留本地提示词开关' },
             ];
         }
         return [
-            { key: 'mergeKeepLocalOnlyEntries', label: '合并保留仅在本地存在的自定义词条（不勾选则完全同步为远端词条）' },
+            ...nameOption,
+            { key: 'mergeKeepLocalOnlyEntries', label: '保留本地独有词条' },
         ];
     }
 }

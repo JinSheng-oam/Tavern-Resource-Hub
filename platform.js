@@ -53,6 +53,97 @@ export class PlatformAdapter {
         return context?.getRequestHeaders?.() || { 'Content-Type': 'application/json' };
     }
 
+    static async _readErrorDetail(res) {
+        if (!res) return '';
+        try {
+            const text = await res.text();
+            if (!text) return `HTTP ${res.status}`;
+            try {
+                const json = JSON.parse(text);
+                return json?.error || json?.message || `HTTP ${res.status}`;
+            } catch {
+                return `HTTP ${res.status}: ${text.slice(0, 120)}`;
+            }
+        } catch {
+            return `HTTP ${res.status}`;
+        }
+    }
+
+    static _parseJsonDataObject(char) {
+        if (typeof char?.json_data !== 'string' || !char.json_data.trim().startsWith('{')) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(char.json_data);
+            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+
+    static _syncPresetManagerOption(pm, cleanName, cloned) {
+        if (!pm) return;
+        const list = typeof pm.getPresetList === 'function' ? pm.getPresetList() : null;
+        const presetsObj = list?.presets || pm.presets;
+        const namesObj = list?.preset_names || pm.preset_names;
+        let targetVal = null;
+        if (Array.isArray(presetsObj) && namesObj && typeof namesObj === 'object') {
+            if (Object.hasOwn(namesObj, cleanName)) {
+                targetVal = namesObj[cleanName];
+                presetsObj[targetVal] = structuredClone(cloned);
+            } else {
+                targetVal = presetsObj.push(structuredClone(cloned)) - 1;
+                namesObj[cleanName] = targetVal;
+            }
+        } else if (presetsObj && typeof presetsObj === 'object' && !Array.isArray(presetsObj)) {
+            presetsObj[cleanName] = structuredClone(cloned);
+            targetVal = cleanName;
+        }
+        try {
+            const selectEl = pm.select?.[0] || pm.select;
+            if (targetVal !== null && selectEl && typeof selectEl.querySelectorAll === 'function' && typeof document !== 'undefined') {
+                const exists = Array.from(selectEl.options || []).some(opt => opt.textContent === cleanName);
+                if (!exists) {
+                    const opt = document.createElement('option');
+                    opt.value = String(targetVal);
+                    opt.textContent = cleanName;
+                    selectEl.append(opt);
+                }
+            }
+        } catch {
+            // Ignore DOM select sync error in non-DOM/mock environments
+        }
+    }
+
+    static _removePresetManagerOption(pm, cleanName) {
+        if (!pm) return;
+        const list = typeof pm.getPresetList === 'function' ? pm.getPresetList() : null;
+        const presetsObj = list?.presets || pm.presets;
+        const namesObj = list?.preset_names || pm.preset_names;
+        let removedVal = cleanName;
+        if (namesObj && typeof namesObj === 'object' && !Array.isArray(namesObj) && Object.hasOwn(namesObj, cleanName)) {
+            removedVal = namesObj[cleanName];
+            delete namesObj[cleanName];
+            if (Array.isArray(presetsObj)) {
+                presetsObj[removedVal] = undefined;
+            }
+        } else if (presetsObj && typeof presetsObj === 'object' && !Array.isArray(presetsObj)) {
+            delete presetsObj[cleanName];
+        }
+        try {
+            const selectEl = pm.select?.[0] || pm.select;
+            if (selectEl && selectEl.options) {
+                for (const opt of Array.from(selectEl.options)) {
+                    if (opt.textContent === cleanName || opt.value === String(removedVal)) {
+                        opt.remove();
+                    }
+                }
+            }
+        } catch {
+            // Ignore DOM select sync error
+        }
+    }
+
     // =========================================================================
     // 1. 角色卡 (Character Cards)
     // =========================================================================
@@ -119,38 +210,60 @@ export class PlatformAdapter {
             }
 
             const avatarId = String(char.avatar || `${char.name}.png`);
+            const embedded = PlatformAdapter._parseJsonDataObject(char);
+            const ed = (embedded?.data && typeof embedded.data === 'object') ? embedded.data : {};
             const d = (char.data && typeof char.data === 'object') ? char.data : {};
-            const ext = (d.extensions && typeof d.extensions === 'object') ? d.extensions : {};
-            const wbBindings = PlatformAdapter.getCharacterWorldbookBindings(context, char);
+            const ext = {
+                ...(embedded?.extensions && typeof embedded.extensions === 'object' ? embedded.extensions : {}),
+                ...(ed.extensions && typeof ed.extensions === 'object' ? ed.extensions : {}),
+                ...(char.extensions && typeof char.extensions === 'object' ? char.extensions : {}),
+                ...(d.extensions && typeof d.extensions === 'object' ? d.extensions : {}),
+            };
+            const wbBindings = PlatformAdapter.getCharacterWorldbookBindings(context, {
+                ...char,
+                data: { ...ed, ...d, extensions: ext },
+            });
             const regexScripts = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
             const helperScripts = Array.isArray(ext.tavern_helper?.scripts) ? ext.tavern_helper.scripts : [];
-            const altGreetings = Array.isArray(d.alternate_greetings)
+            const altGreetings = Array.isArray(d.alternate_greetings) && d.alternate_greetings.length > 0
                 ? d.alternate_greetings
-                : (Array.isArray(char.alternate_greetings) ? char.alternate_greetings : []);
+                : (Array.isArray(char.alternate_greetings) && char.alternate_greetings.length > 0
+                    ? char.alternate_greetings
+                    : (Array.isArray(ed.alternate_greetings) ? ed.alternate_greetings : []));
 
             const avatarUrl = typeof context.getThumbnailUrl === 'function'
                 ? context.getThumbnailUrl('avatar', avatarId)
                 : `/characters/${encodeURIComponent(avatarId)}`;
+
+            const charBook = d.character_book || char.character_book || ed.character_book || embedded?.character_book || null;
+            const charBookEntries = charBook?.entries;
+            const hasEmbeddedBook = Boolean(charBook && (
+                Array.isArray(charBookEntries)
+                    ? charBookEntries.length > 0
+                    : Object.keys(charBookEntries || {}).length > 0
+            ));
 
             results.push({
                 chid: i,
                 id: avatarId,
                 avatar: avatarId,
                 avatarUrl,
-                name: String(char.name || d.name || avatarId.replace(/\.png$/i, '')),
-                version: String(d.character_version || char.character_version || ''),
-                creator: String(d.creator || char.creator || ''),
-                description: String(char.description ?? d.description ?? ''),
-                firstMessage: String(char.first_mes ?? d.first_mes ?? ''),
+                name: String(char.name || d.name || ed.name || avatarId.replace(/\.png$/i, '')),
+                version: String(d.character_version || char.character_version || ed.character_version || embedded?.character_version || ''),
+                creator: String(d.creator || char.creator || ed.creator || embedded?.creator || ''),
+                description: String(char.description || d.description || ed.description || embedded?.description || ''),
+                firstMessage: String(char.first_mes || d.first_mes || ed.first_mes || embedded?.first_mes || ''),
                 greetingCount: 1 + altGreetings.length,
                 fav: Boolean(char.fav || ext.fav),
                 isCurrent: activeAvatar === avatarId || String(context.characterId) === String(i),
                 chat: String(char.chat || ''),
-                tags: Array.isArray(char.tags) ? char.tags : (Array.isArray(d.tags) ? d.tags : []),
+                tags: (Array.isArray(char.tags) && char.tags.length > 0)
+                    ? char.tags
+                    : ((Array.isArray(d.tags) && d.tags.length > 0) ? d.tags : (Array.isArray(ed.tags) ? ed.tags : [])),
                 worldbookPrimary: wbBindings.primary,
                 worldbookAdditional: wbBindings.additional,
-                hasEmbeddedBook: Boolean(d.character_book && Object.keys(d.character_book.entries || {}).length > 0),
-                embeddedBookName: String(d.character_book?.name || ''),
+                hasEmbeddedBook,
+                embeddedBookName: String(charBook?.name || ''),
                 regexCount: regexScripts.length,
                 helperScriptCount: helperScripts.length,
                 shallow: Boolean(char.shallow),
@@ -257,7 +370,8 @@ export class PlatformAdapter {
         pngBytes = null,
         fetchImpl = globalThis.fetch,
     } = {}) {
-        const { chid, charObj } = await PlatformAdapter.getCharacterFullData(context, avatarId);
+        const env = PlatformAdapter.detectEnvironment(context);
+        const { chid, charObj } = await PlatformAdapter.getCharacterFullData(context, avatarId, { fetchImpl });
         const normalized = normalizeCharacterPayload(mergedV2Card);
         const v2 = normalized.v2Object;
 
@@ -269,22 +383,11 @@ export class PlatformAdapter {
         }
 
         let persistedViaApi = false;
+        let lastApiError = '';
+        let hadHttpFailure = false;
         const headers = PlatformAdapter.getHeaders(context);
 
         if (typeof fetchImpl === 'function') {
-            // 优先通过 /api/characters/edit (FormData) 或 /api/characters/merge-attributes 落盘
-            let targetPngBytes = pngBytes;
-            if (!targetPngBytes) {
-                try {
-                    const imgRes = await fetchImpl(`/characters/${encodeURIComponent(avatarId)}`, { method: 'GET' });
-                    if (imgRes.ok) {
-                        targetPngBytes = new Uint8Array(await imgRes.arrayBuffer());
-                    }
-                } catch {
-                    // Fallback to merge-attributes or minimal PNG
-                }
-            }
-
             if (typeof FormData === 'function' && typeof Blob === 'function') {
                 try {
                     const formData = new FormData();
@@ -302,15 +405,23 @@ export class PlatformAdapter {
                     formData.append('character_version', v2.data.character_version);
                     formData.append('talkativeness', String(v2.talkativeness));
                     formData.append('fav', String(v2.fav));
-                    formData.append('tags', JSON.stringify(v2.tags));
-                    formData.append('alternate_greetings', JSON.stringify(v2.data.alternate_greetings));
+                    formData.append('tags', Array.isArray(v2.tags) ? v2.tags.join(', ') : '');
+                    for (const greeting of (Array.isArray(v2.data.alternate_greetings) ? v2.data.alternate_greetings : [])) {
+                        formData.append('alternate_greetings', String(greeting));
+                    }
+                    if (v2.data.extensions?.depth_prompt && typeof v2.data.extensions.depth_prompt === 'object') {
+                        const dp = v2.data.extensions.depth_prompt;
+                        if (dp.prompt !== undefined) formData.append('depth_prompt_prompt', String(dp.prompt));
+                        if (dp.depth !== undefined) formData.append('depth_prompt_depth', String(dp.depth));
+                        if (dp.role !== undefined) formData.append('depth_prompt_role', String(dp.role));
+                    }
                     formData.append('extensions', JSON.stringify(v2.data.extensions));
                     formData.append('chat', v2.chat);
                     if (v2.create_date) formData.append('create_date', v2.create_date);
                     formData.append('json_data', JSON.stringify(v2));
 
-                    if (targetPngBytes) {
-                        const encodedPng = encodePngCharacterCard(targetPngBytes, v2);
+                    if (pngBytes && isPngBytes(pngBytes)) {
+                        const encodedPng = encodePngCharacterCard(pngBytes, v2);
                         formData.append('avatar', new Blob([encodedPng], { type: 'image/png' }), avatarId);
                     }
 
@@ -325,29 +436,49 @@ export class PlatformAdapter {
                     });
                     if (editRes.ok) {
                         persistedViaApi = true;
+                    } else {
+                        hadHttpFailure = true;
+                        lastApiError = await PlatformAdapter._readErrorDetail(editRes);
                     }
-                } catch {
-                    // Try merge-attributes next
+                } catch (err) {
+                    lastApiError = err?.message || String(err);
                 }
             }
 
             if (!persistedViaApi) {
                 try {
+                    const mergePayload = structuredClone(v2);
+                    if (mergePayload.data?.character_book && typeof mergePayload.data.character_book === 'object') {
+                        const cb = mergePayload.data.character_book;
+                        if (!cb.extensions || typeof cb.extensions !== 'object' || Array.isArray(cb.extensions)) {
+                            cb.extensions = {};
+                        }
+                        if (!Array.isArray(cb.entries) && cb.entries && typeof cb.entries === 'object') {
+                            cb.entries = Object.values(cb.entries);
+                        }
+                    }
                     const mergeRes = await fetchImpl('/api/characters/merge-attributes', {
                         method: 'POST',
                         headers,
                         body: JSON.stringify({
                             avatar: avatarId,
-                            ...v2,
+                            ...mergePayload,
                         }),
                     });
                     if (mergeRes.ok) {
                         persistedViaApi = true;
+                    } else {
+                        hadHttpFailure = true;
+                        lastApiError = await PlatformAdapter._readErrorDetail(mergeRes);
                     }
-                } catch {
-                    // Fall through
+                } catch (err) {
+                    lastApiError = lastApiError || err?.message || String(err);
                 }
             }
+        }
+
+        if (!persistedViaApi && (hadHttpFailure || env.host !== 'MockHost')) {
+            throw new Error(`保存角色卡 [${avatarId}] 失败: ${lastApiError || '宿主写入接口未成功'}`);
         }
 
         // 同步更新宿主内存中的 context.characters[chid]
@@ -362,11 +493,29 @@ export class PlatformAdapter {
         };
         context.characters[chid] = updatedInMemory;
 
-        if (typeof context.getCharacters === 'function' && persistedViaApi) {
-            try {
-                await context.getCharacters();
-            } catch {
-                // Keep memory update
+        if (persistedViaApi) {
+            if (typeof context.getOneCharacter === 'function') {
+                try {
+                    await context.getOneCharacter(avatarId);
+                } catch {
+                    // Fall back to getCharacters or keep memory update
+                }
+            } else if (typeof context.getCharacters === 'function') {
+                try {
+                    await context.getCharacters();
+                } catch {
+                    // Keep memory update
+                }
+            }
+            const currentIdx = context.characters.findIndex(c => c && c.avatar === avatarId);
+            if (currentIdx !== -1) {
+                const reloaded = context.characters[currentIdx];
+                if (!reloaded?.data?.character_version && v2.data.character_version) {
+                    context.characters[currentIdx] = {
+                        ...reloaded,
+                        data: { ...(reloaded.data || {}), ...structuredClone(v2.data) },
+                    };
+                }
             }
         }
 
@@ -375,7 +524,7 @@ export class PlatformAdapter {
             chid,
             avatarId,
             persistedViaApi,
-            character: updatedInMemory,
+            character: context.characters[chid] || updatedInMemory,
         };
     }
 
@@ -474,13 +623,17 @@ export class PlatformAdapter {
      */
     static async listPresets(context, { fetchImpl = globalThis.fetch } = {}) {
         const presetMap = new Map();
-        let activePresetName = String(
-            context?.chatCompletionSettings?.preset_settings_openai ||
-            globalThis.oai_settings?.preset_settings_openai ||
-            ''
-        ).trim();
-
+        const pm = context?.getPresetManager?.('openai');
         const helper = globalThis.TavernHelper;
+        let activePresetName = '';
+
+        if (pm && typeof pm.getSelectedPresetName === 'function') {
+            try {
+                activePresetName = String(pm.getSelectedPresetName() || '').trim();
+            } catch {
+                // Ignore
+            }
+        }
         if (!activePresetName && helper && typeof helper.getLoadedPresetName === 'function') {
             try {
                 activePresetName = String(helper.getLoadedPresetName() || '').trim();
@@ -488,14 +641,17 @@ export class PlatformAdapter {
                 // Ignore
             }
         }
+        if (!activePresetName) {
+            activePresetName = String(
+                context?.chatCompletionSettings?.preset_settings_openai ||
+                globalThis.oai_settings?.preset_settings_openai ||
+                ''
+            ).trim();
+        }
 
         // 来源 A: context.getPresetManager('openai')
-        const pm = context?.getPresetManager?.('openai');
         if (pm) {
             try {
-                if (!activePresetName && typeof pm.getSelectedPresetName === 'function') {
-                    activePresetName = String(pm.getSelectedPresetName() || '').trim();
-                }
                 const list = typeof pm.getPresetList === 'function' ? pm.getPresetList() : null;
                 const presetsObj = list?.presets || pm.presets;
                 const namesObj = list?.preset_names || pm.preset_names;
@@ -632,8 +788,12 @@ export class PlatformAdapter {
         const cleanName = String(presetName || '').trim();
         if (!cleanName) throw new Error('预设名称不能为空');
 
+        const env = PlatformAdapter.detectEnvironment(context);
         const cloned = structuredClone(presetData);
         let persistedViaApi = false;
+        let savedName = cleanName;
+        let lastApiError = '';
+        let hadHttpFailure = false;
 
         if (typeof fetchImpl === 'function') {
             try {
@@ -648,54 +808,57 @@ export class PlatformAdapter {
                 });
                 if (res.ok) {
                     persistedViaApi = true;
+                    try {
+                        const resData = await res.json();
+                        if (resData && typeof resData.name === 'string' && resData.name.trim()) {
+                            savedName = resData.name.trim();
+                        }
+                    } catch {
+                        // Non-JSON 200 OK
+                    }
+                } else {
+                    hadHttpFailure = true;
+                    lastApiError = await PlatformAdapter._readErrorDetail(res);
                 }
-            } catch {
-                // Fallback to memory / helper
+            } catch (err) {
+                lastApiError = err?.message || String(err);
             }
+        }
+
+        if (!persistedViaApi && (hadHttpFailure || env.host !== 'MockHost')) {
+            throw new Error(`保存预设 [${cleanName}] 失败: ${lastApiError || '宿主写入接口未成功'}`);
         }
 
         // 同步更新宿主内存中的预设表
         if (globalThis.openai_setting_names && Array.isArray(globalThis.openai_settings)) {
-            if (Object.hasOwn(globalThis.openai_setting_names, cleanName)) {
-                const idx = globalThis.openai_setting_names[cleanName];
+            if (Object.hasOwn(globalThis.openai_setting_names, savedName)) {
+                const idx = globalThis.openai_setting_names[savedName];
                 globalThis.openai_settings[idx] = structuredClone(cloned);
             } else {
                 const idx = globalThis.openai_settings.push(structuredClone(cloned)) - 1;
-                globalThis.openai_setting_names[cleanName] = idx;
+                globalThis.openai_setting_names[savedName] = idx;
             }
         }
 
         if (context?.presets && typeof context.presets === 'object') {
-            context.presets[cleanName] = structuredClone(cloned);
+            context.presets[savedName] = structuredClone(cloned);
         }
 
         const pm = context?.getPresetManager?.('openai');
-        if (pm) {
-            const list = typeof pm.getPresetList === 'function' ? pm.getPresetList() : null;
-            const presetsObj = list?.presets || pm.presets;
-            const namesObj = list?.preset_names || pm.preset_names;
-            if (Array.isArray(presetsObj) && namesObj && typeof namesObj === 'object') {
-                if (Object.hasOwn(namesObj, cleanName)) {
-                    presetsObj[namesObj[cleanName]] = structuredClone(cloned);
-                } else {
-                    namesObj[cleanName] = presetsObj.push(structuredClone(cloned)) - 1;
-                }
-            } else if (presetsObj && typeof presetsObj === 'object' && !Array.isArray(presetsObj)) {
-                presetsObj[cleanName] = structuredClone(cloned);
-            }
-        }
+        PlatformAdapter._syncPresetManagerOption(pm, savedName, cloned);
 
         // 若更新的是当前正在使用的预设，同步采样与提示词到活跃 oai_settings
         const activeSettings = context?.chatCompletionSettings || globalThis.oai_settings;
-        if (activeSettings && activeSettings.preset_settings_openai === cleanName) {
+        const selectedName = pm?.getSelectedPresetName?.() || activeSettings?.preset_settings_openai;
+        if (activeSettings && selectedName === savedName) {
             Object.assign(activeSettings, structuredClone(cloned), {
-                preset_settings_openai: cleanName,
+                preset_settings_openai: savedName,
             });
         }
 
         return {
             ok: true,
-            name: cleanName,
+            name: savedName,
             persistedViaApi,
             preset: cloned,
         };
@@ -717,7 +880,8 @@ export class PlatformAdapter {
 
         const pm = context?.getPresetManager?.('openai');
         if (pm && typeof pm.selectPreset === 'function') {
-            await pm.selectPreset(presetName);
+            const optionVal = typeof pm.findPreset === 'function' ? pm.findPreset(presetName) : presetName;
+            await pm.selectPreset(optionVal !== undefined && optionVal !== null ? optionVal : presetName);
             return true;
         }
 
@@ -894,26 +1058,39 @@ export class PlatformAdapter {
         const cleanName = String(worldName || '').trim();
         if (!cleanName) throw new Error('世界书名称不能为空');
 
+        const env = PlatformAdapter.detectEnvironment(context);
         const normalized = normalizeWorldbookPayload(rawBookData);
         const bookData = normalized.bookData;
         let persisted = false;
+        let lastApiError = '';
+        let hadHttpFailure = false;
 
         if (typeof context?.saveWorldInfo === 'function') {
             await context.saveWorldInfo(cleanName, bookData, true);
             persisted = true;
         } else if (typeof fetchImpl === 'function') {
-            const res = await fetchImpl('/api/worldinfo/edit', {
-                method: 'POST',
-                headers: PlatformAdapter.getHeaders(context),
-                body: JSON.stringify({
-                    name: cleanName,
-                    data: bookData,
-                }),
-            });
-            if (!res.ok) {
-                throw new Error(`保存世界书 [${cleanName}] 失败: HTTP ${res.status}`);
+            try {
+                const res = await fetchImpl('/api/worldinfo/edit', {
+                    method: 'POST',
+                    headers: PlatformAdapter.getHeaders(context),
+                    body: JSON.stringify({
+                        name: cleanName,
+                        data: bookData,
+                    }),
+                });
+                if (res.ok) {
+                    persisted = true;
+                } else {
+                    hadHttpFailure = true;
+                    lastApiError = await PlatformAdapter._readErrorDetail(res);
+                }
+            } catch (err) {
+                lastApiError = err?.message || String(err);
             }
-            persisted = true;
+        }
+
+        if (!persisted && (hadHttpFailure || env.host !== 'MockHost')) {
+            throw new Error(`保存世界书 [${cleanName}] 失败: ${lastApiError || '宿主写入接口未成功'}`);
         }
 
         if (context?.worldbooks && typeof context.worldbooks === 'object') {
@@ -976,7 +1153,7 @@ export class PlatformAdapter {
             }
         }
 
-        const { charObj } = await PlatformAdapter.getCharacterFullData(context, avatarId);
+        const { charObj } = await PlatformAdapter.getCharacterFullData(context, avatarId, { fetchImpl });
         charObj.data = charObj.data || {};
         charObj.data.extensions = charObj.data.extensions || {};
         charObj.data.extensions.world = primary || '';
@@ -1094,13 +1271,7 @@ export class PlatformAdapter {
         }
 
         const pm = context?.getPresetManager?.('openai');
-        if (pm && typeof pm.deletePreset === 'function' && !deletedViaHelper) {
-            try {
-                await pm.deletePreset(cleanName);
-            } catch {
-                // Ignore manager sync error if API already succeeded
-            }
-        }
+        PlatformAdapter._removePresetManagerOption(pm, cleanName);
 
         return { ok: true, type: 'preset', id: cleanName };
     }

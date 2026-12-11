@@ -633,9 +633,18 @@ export function inspectPresetPayload(raw, fallbackName = '') {
     const maxContext = raw.openai_max_context ?? raw.max_context ?? raw.settings?.max_context ?? null;
     const maxTokens = raw.openai_max_tokens ?? raw.max_completion_tokens ?? raw.settings?.max_completion_tokens ?? null;
 
+    const version = String(
+        raw.version ??
+        ext.version ??
+        raw.preset_version ??
+        ext.preset_version ??
+        raw.meta?.version ??
+        ''
+    ).trim();
+
     return {
         name: String(raw.name || fallbackName || '').trim(),
-        version: String(raw.version || ext.version || '').trim(),
+        version,
         promptCount: prompts.length,
         enabledPromptCount: prompts.filter(p => p && p.enabled !== false && p.system_prompt !== true).length,
         regexCount: regexScripts.length,

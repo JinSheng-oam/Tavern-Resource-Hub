@@ -213,7 +213,7 @@ export class ResourceDataEditor {
 
         try {
             if (this.type === 'character') {
-                const full = await PlatformAdapter.getCharacterFullData(context, this.id);
+                const full = await PlatformAdapter.getCharacterFullData(context, this.id, { fetchImpl: this.fetchImpl });
                 const prevNorm = normalizeCharacterPayload(full.charObj);
                 this.store.saveSnapshot('character', this.id, prevNorm.v2Object, {
                     name: prevNorm.name,
@@ -529,8 +529,8 @@ export class ResourceDataEditor {
         if (this.activePage === 'list') {
             const listBox = createEl('div', 'trh-sub-list-box');
             const listHead = createEl('div', 'trh-sub-list-head');
-            listHead.append(createEl('span', 'trh-field-label', `提示词条目 (${prompts.length}) · 点击条目进入编辑`));
-            const addBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '+ 新增条目');
+            listHead.append(createEl('span', 'trh-field-label', `提示词 (${prompts.length})`));
+            const addBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '+ 新增');
             addBtn.type = 'button';
             addBtn.addEventListener('click', () => {
                 prompts.push({
@@ -555,6 +555,7 @@ export class ResourceDataEditor {
                 toggle.addEventListener('click', (e) => e.stopPropagation());
                 toggle.addEventListener('change', () => {
                     p.enabled = toggle.checked;
+                    this._syncPresetPromptOrderToggle(p, toggle.checked);
                 });
 
                 const nameSpan = createEl('span', 'trh-editor-item-name', p.name || p.identifier || `条目 #${idx + 1}`);
@@ -618,6 +619,7 @@ export class ResourceDataEditor {
         enabledCb.checked = current.enabled !== false;
         enabledCb.addEventListener('change', () => {
             current.enabled = enabledCb.checked;
+            this._syncPresetPromptOrderToggle(current, enabledCb.checked);
         });
         toggleRow.append(enabledCb, createEl('span', '', '启用该提示词条目'));
 
@@ -663,8 +665,8 @@ export class ResourceDataEditor {
         if (this.activePage === 'list') {
             const listBox = createEl('div', 'trh-sub-list-box');
             const listHead = createEl('div', 'trh-sub-list-head');
-            listHead.append(createEl('span', 'trh-field-label', `词条列表 (${keys.length}) · 点击词条编辑`));
-            const addBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '+ 新增词条');
+            listHead.append(createEl('span', 'trh-field-label', `词条 (${keys.length})`));
+            const addBtn = createEl('button', 'trh-btn trh-btn-xs trh-btn-subtle', '+ 新增');
             addBtn.type = 'button';
             addBtn.addEventListener('click', () => {
                 const nextUid = keys.reduce((max, k) => Math.max(max, Number(entries[k]?.uid ?? k) || 0), -1) + 1;
@@ -690,7 +692,7 @@ export class ResourceDataEditor {
             const searchInput = createTextInput(this.entrySearch, v => {
                 this.entrySearch = v;
                 this._renderWorldbookItems(itemsBox, entries);
-            }, '按关键词或标题筛选词条...');
+            }, '搜索关键词或标题...');
 
             const itemsBox = createEl('div', 'trh-editor-page-list');
             this._renderWorldbookItems(itemsBox, entries);
@@ -732,10 +734,10 @@ export class ResourceDataEditor {
 
         const row1 = createEl('div', 'trh-form-grid-2');
         row1.append(
-            createField('词条标题 / 注释 (comment)', createTextInput(entry.comment, v => {
+            createField('词条标题 (comment)', createTextInput(entry.comment, v => {
                 entry.comment = v;
             })),
-            createField('主要触发关键词 (英文逗号分隔)', createTextInput(
+            createField('关键词（逗号分隔）', createTextInput(
                 Array.isArray(entry.key) ? entry.key.join(', ') : '',
                 v => {
                     entry.key = v.split(',').map(s => s.trim()).filter(Boolean);
@@ -746,8 +748,8 @@ export class ResourceDataEditor {
         const row2 = createEl('div', 'trh-form-grid-2');
         const modeSel = createEl('select', 'trh-select');
         for (const optDef of [
-            { val: 'selective', text: '绿灯 (关键词触发)' },
-            { val: 'constant', text: '蓝灯 (常量始终激活)' },
+            { val: 'selective', text: '绿灯 (关键词)' },
+            { val: 'constant', text: '蓝灯 (常量)' },
         ]) {
             const opt = createEl('option', '', optDef.text);
             opt.value = optDef.val;
@@ -810,6 +812,19 @@ export class ResourceDataEditor {
             delRow
         );
         return wrap;
+    }
+
+    _syncPresetPromptOrderToggle(prompt, enabled) {
+        const key = prompt?.identifier || prompt?.id;
+        if (!key || !Array.isArray(this.draft?.prompt_order)) return;
+        for (const group of this.draft.prompt_order) {
+            if (!Array.isArray(group?.order)) continue;
+            for (const item of group.order) {
+                if (item?.identifier === key) {
+                    item.enabled = enabled;
+                }
+            }
+        }
     }
 
     _renderWorldbookItems(container, entries) {

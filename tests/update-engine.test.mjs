@@ -396,3 +396,156 @@ test('buildUpdatePreview reports isIdentical=true when character or preset match
     assert.equal(presetPreview.isIdentical, true);
     assert.equal(presetPreview.changedFields.length, 0);
 });
+
+test('Preset in-place update supports optional updateName (keep vs rename) with binding migration and rollback', async () => {
+    const context = createMockHostContext();
+    const store = new BindingStore({
+        getContext: () => context,
+        storage: createMemoryStorage(),
+    });
+    store.setBinding('preset', '日常写作预设', {
+        sourceUrl: 'https://raw.githubusercontent.com/author/presets/main/DailyWriting.json',
+    });
+
+    const remotePresetJson = JSON.stringify({
+        name: '日常写作预设 v2.0',
+        version: '2.0.0',
+        temperature: 0.85,
+        openai_max_context: 64000,
+        prompts: [
+            { identifier: 'main', name: '主提示词', role: 'system', content: '新版内容', enabled: true },
+        ],
+    });
+    const inspection = await inspectResourceBytes(remotePresetJson, {
+        fileName: '日常写作预设_v2.json',
+        sourceUrl: 'https://raw.githubusercontent.com/author/presets/main/DailyWriting.json',
+    });
+
+    const preview = await UpdateEngine.buildUpdatePreview({
+        type: 'preset',
+        localData: context.presets['日常写作预设'],
+        remoteInspection: inspection,
+        localName: '日常写作预设',
+    });
+    assert.equal(preview.isIdentical, false);
+    assert.ok(preview.changedFields.some(f => f.includes('名称')));
+    assert.ok(preview.changedFields.some(f => f.includes('版本号')));
+
+    // 1. updateName: false -> keeps local preset name while updating content & version
+    const resKeep = await UpdateEngine.updatePresetInPlace({
+        context,
+        store,
+        presetName: '日常写作预设',
+        remoteInspection: inspection,
+        options: { updateName: false },
+        fetchImpl: async () => new Response(JSON.stringify({ name: '日常写作预设' }), { status: 200 }),
+    });
+    assert.equal(resKeep.id, '日常写作预设');
+    assert.equal(context.presets['日常写作预设'].version, '2.0.0');
+    assert.equal('日常写作预设 v2.0' in context.presets, false);
+
+    // 2. updateName: true -> renames preset, updates active preset & character linkedPreset, migrates binding, supports rollback
+    const resRename = await UpdateEngine.updatePresetInPlace({
+        context,
+        store,
+        presetName: '日常写作预设',
+        remoteInspection: inspection,
+        options: { updateName: true },
+        fetchImpl: async (_url, init) => {
+            const body = JSON.parse(init.body || '{}');
+            return new Response(JSON.stringify({ ok: true, name: body.name }), { status: 200 });
+        },
+    });
+    assert.equal(resRename.id, '日常写作预设 v2.0');
+    assert.equal(resRename.previousName, '日常写作预设');
+    assert.equal('日常写作预设' in context.presets, false);
+    assert.equal(context.presets['日常写作预设 v2.0'].version, '2.0.0');
+    assert.equal(context.chatCompletionSettings.preset_settings_openai, '日常写作预设 v2.0');
+    assert.equal(store.getBinding('preset', '日常写作预设'), null);
+    assert.equal(store.getBinding('preset', '日常写作预设 v2.0').lastVersion, '2.0.0');
+
+    // Rollback restores original preset name & active selection
+    const rb = await UpdateEngine.rollbackResource({
+        context,
+        store,
+        type: 'preset',
+        id: '日常写作预设 v2.0',
+        fetchImpl: async (_url, init) => {
+            const body = JSON.parse(init.body || '{}');
+            return new Response(JSON.stringify({ ok: true, name: body.name }), { status: 200 });
+        },
+    });
+    assert.equal(rb.id, '日常写作预设');
+    assert.equal('日常写作预设' in context.presets, true);
+    assert.equal('日常写作预设 v2.0' in context.presets, false);
+    assert.equal(context.chatCompletionSettings.preset_settings_openai, '日常写作预设');
+});
+
+test('saveCharacterInPlace throws on HTTP failure and formats FormData tags/alternate_greetings properly', async () => {
+    const context = createMockHostContext();
+    let capturedFormData = null;
+
+    await assert.rejects(
+        () => PlatformAdapter.saveCharacterInPlace(context, 'Alice.png', context.characters[0], {
+            fetchImpl: async () => new Response(JSON.stringify({ error: 'validation failed' }), { status: 400 }),
+        }),
+        /保存角色卡 \[Alice\.png\] 失败/
+    );
+
+    const res = await PlatformAdapter.saveCharacterInPlace(context, 'Alice.png', {
+        ...context.characters[0],
+        tags: ['奇幻', '冒险'],
+        data: {
+            ...context.characters[0].data,
+            character_version: '2.5.0',
+            alternate_greetings: ['开场白A', '开场白B'],
+        },
+    }, {
+        fetchImpl: async (url, init) => {
+            if (url === '/api/characters/edit') {
+                capturedFormData = init.body;
+                return new Response('ok', { status: 200 });
+            }
+            return new Response('{}', { status: 200 });
+        },
+    });
+    assert.equal(res.persistedViaApi, true);
+    assert.equal(capturedFormData.get('tags'), '奇幻, 冒险');
+    assert.deepEqual(capturedFormData.getAll('alternate_greetings'), ['开场白A', '开场白B']);
+    assert.equal(capturedFormData.get('character_version'), '2.5.0');
+    assert.equal(capturedFormData.get('avatar'), null);
+});
+
+test('PlatformAdapter.listCharacters reads version from shallow json_data and activatePreset uses PresetManager index', async () => {
+    const context = createMockHostContext();
+    context.characters.push({
+        name: '浅层卡片',
+        avatar: 'ShallowCard.png',
+        shallow: true,
+        data: {},
+        json_data: JSON.stringify({
+            spec: 'chara_card_v2',
+            data: {
+                name: '浅层卡片',
+                character_version: '4.1.0',
+                description: '详情',
+                alternate_greetings: ['A', 'B'],
+            },
+        }),
+    });
+
+    const list = await PlatformAdapter.listCharacters(context);
+    const shallowItem = list.find(c => c.avatar === 'ShallowCard.png');
+    assert.equal(shallowItem.version, '4.1.0');
+    assert.equal(shallowItem.greetingCount, 3);
+
+    let selectedArg = null;
+    const presetContext = {
+        getPresetManager: () => ({
+            findPreset: (name) => (name === '破限预设' ? 2 : undefined),
+            selectPreset: async (val) => { selectedArg = val; },
+        }),
+    };
+    await PlatformAdapter.activatePreset(presetContext, '破限预设');
+    assert.equal(selectedArg, 2);
+});

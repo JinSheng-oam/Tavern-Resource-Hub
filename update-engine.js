@@ -82,7 +82,7 @@ export class UpdateEngine {
     /**
      * 生成更新前的本地 vs 远端差异预览报告
      */
-    static async buildUpdatePreview({ type, localData, remoteInspection }) {
+    static async buildUpdatePreview({ type, localData, remoteInspection, localName = '' }) {
         if (!remoteInspection || remoteInspection.type !== type) {
             throw new Error(`资源类型不匹配: 期望 ${type}，实际为 ${remoteInspection?.type || 'unknown'}`);
         }
@@ -94,6 +94,7 @@ export class UpdateEngine {
             const remoteHash = await sha256Hex(canonicalStringify(stripLocalCharacterNoise(remoteNorm.v2Object)));
 
             const changedFields = [];
+            if (localNorm.name !== remoteNorm.name) changedFields.push(`名称 (${localNorm.name} → ${remoteNorm.name})`);
             if (localNorm.version !== remoteNorm.version) changedFields.push(`版本号 (${localNorm.version || '无'} → ${remoteNorm.version || '无'})`);
             if (localNorm.description !== remoteNorm.description) changedFields.push('角色描述 (description)');
             if (localNorm.personality !== remoteNorm.personality) changedFields.push('性格特征 (personality)');
@@ -108,6 +109,9 @@ export class UpdateEngine {
             }
             if (localNorm.mes_example !== remoteNorm.mes_example) changedFields.push('对话示例 (mes_example)');
             if (localNorm.creator_notes !== remoteNorm.creator_notes) changedFields.push('作者注释 (creator_notes)');
+            if (canonicalStringify(localNorm.tags) !== canonicalStringify(remoteNorm.tags)) {
+                changedFields.push('标签 (tags)');
+            }
             if (JSON.stringify(localNorm.extensions.regex_scripts) !== JSON.stringify(remoteNorm.extensions.regex_scripts)) {
                 changedFields.push(`局部正则脚本 (${localNorm.regexCount} → ${remoteNorm.regexCount})`);
             }
@@ -117,10 +121,15 @@ export class UpdateEngine {
             if (JSON.stringify(localNorm.character_book) !== JSON.stringify(remoteNorm.character_book)) {
                 changedFields.push('内置世界书 (character_book)');
             }
+            if (localHash !== remoteHash && changedFields.length === 0) {
+                changedFields.push('其他配置字段变更');
+            }
 
             return {
                 type: 'character',
                 isIdentical: localHash === remoteHash && changedFields.length === 0,
+                localName: localNorm.name,
+                remoteName: remoteNorm.name,
                 localVersion: localNorm.version || '未标注',
                 remoteVersion: remoteNorm.version || '未标注',
                 localHash,
@@ -162,7 +171,15 @@ export class UpdateEngine {
                 if (!remoteById.has(id)) removedPrompts++;
             }
 
+            const currentName = String(localName || localInsp.name || '').trim();
+            const nextName = String(remoteInsp.name || '').trim();
             const changedFields = [];
+            if (currentName && nextName && currentName !== nextName) {
+                changedFields.push(`名称 (${currentName} → ${nextName})`);
+            }
+            if (localInsp.version !== remoteInsp.version) {
+                changedFields.push(`版本号 (${localInsp.version || '无'} → ${remoteInsp.version || '无'})`);
+            }
             if (addedPrompts > 0) changedFields.push(`新增提示词条目 (${addedPrompts})`);
             if (modifiedPrompts > 0) changedFields.push(`修改提示词条目 (${modifiedPrompts})`);
             if (removedPrompts > 0) changedFields.push(`移除提示词条目 (${removedPrompts})`);
@@ -178,10 +195,15 @@ export class UpdateEngine {
             if (localInsp.helperScriptCount !== remoteInsp.helperScriptCount) {
                 changedFields.push(`酒馆助手脚本 (${localInsp.helperScriptCount} → ${remoteInsp.helperScriptCount})`);
             }
+            if (localHash !== remoteHash && changedFields.length === 0) {
+                changedFields.push('其他配置字段变更');
+            }
 
             return {
                 type: 'preset',
                 isIdentical: localHash === remoteHash && changedFields.length === 0,
+                localName: currentName,
+                remoteName: nextName,
                 localVersion: localInsp.version || '未标注',
                 remoteVersion: remoteInsp.version || '未标注',
                 localHash,
@@ -215,7 +237,7 @@ export class UpdateEngine {
 
         for (const [k, re] of remoteByKey.entries()) {
             if (!localByKey.has(k)) addedEntries++;
-            else if (localByKey.get(k).content !== re.content || JSON.stringify(localByKey.get(k).key) !== JSON.stringify(re.key)) {
+            else if (canonicalStringify(localByKey.get(k)) !== canonicalStringify(re)) {
                 modifiedEntries++;
             }
         }
@@ -223,14 +245,24 @@ export class UpdateEngine {
             if (!remoteByKey.has(k)) removedEntries++;
         }
 
+        const currentName = String(localName || localNorm.name || '').trim();
+        const nextName = String(remoteInspection.name || remoteNorm.name || '').trim();
         const changedFields = [];
+        if (currentName && nextName && currentName !== nextName) {
+            changedFields.push(`名称 (${currentName} → ${nextName})`);
+        }
         if (addedEntries > 0) changedFields.push(`新增世界书词条 (${addedEntries})`);
         if (modifiedEntries > 0) changedFields.push(`修改世界书词条 (${modifiedEntries})`);
         if (removedEntries > 0) changedFields.push(`移除世界书词条 (${removedEntries})`);
+        if (localHash !== remoteHash && changedFields.length === 0) {
+            changedFields.push('词条或配置变更');
+        }
 
         return {
             type: 'worldbook',
-            isIdentical: localHash === remoteHash,
+            isIdentical: localHash === remoteHash && changedFields.length === 0,
+            localName: currentName,
+            remoteName: nextName,
             localVersion: '本地',
             remoteVersion: remoteInspection.version || '最新',
             localHash,
@@ -265,7 +297,7 @@ export class UpdateEngine {
             ...options,
         };
 
-        const { charObj: currentChar, worldbooks: currentWb } = await PlatformAdapter.getCharacterFullData(context, avatarId);
+        const { charObj: currentChar, worldbooks: currentWb } = await PlatformAdapter.getCharacterFullData(context, avatarId, { fetchImpl });
         const localNorm = normalizeCharacterPayload(currentChar);
         const remoteNorm = remoteInspection.normalized;
 
@@ -282,6 +314,10 @@ export class UpdateEngine {
         merged.chat = currentChar.chat || '';
         if (currentChar.create_date) {
             merged.create_date = currentChar.create_date;
+        }
+        if (!preserve.updateName && localNorm.name && remoteNorm.name !== localNorm.name) {
+            merged.name = localNorm.name;
+            merged.data.name = localNorm.name;
         }
 
         // 保留收藏状态
@@ -395,13 +431,24 @@ export class UpdateEngine {
             currentPreset = {};
         }
 
-        if (Object.keys(currentPreset).length > 0) {
-            store.saveSnapshot('preset', presetName, currentPreset, {
-                name: presetName,
-            });
-        }
+        const remoteName = String(remoteInspection.name || '').trim();
+        const targetName = (preserve.updateName && remoteName) ? remoteName : presetName;
+        const renamed = targetName !== presetName;
+
+        const pm = context?.getPresetManager?.('openai');
+        const activePresetName = String(
+            pm?.getSelectedPresetName?.() ||
+            globalThis.TavernHelper?.getLoadedPresetName?.() ||
+            context?.chatCompletionSettings?.preset_settings_openai ||
+            globalThis.oai_settings?.preset_settings_openai ||
+            ''
+        ).trim();
+        const wasActive = activePresetName === presetName;
 
         const merged = structuredClone(remoteInspection.rawJson);
+        if (renamed || Object.hasOwn(merged, 'name')) {
+            merged.name = targetName;
+        }
 
         // 1. 保护本地 API 连接与路由字段（优先从原预设取，其次从当前活跃 oai_settings 取）
         if (preserve.protectConnectionFields) {
@@ -473,10 +520,38 @@ export class UpdateEngine {
             };
         }
 
-        const saveRes = await PlatformAdapter.savePresetInPlace(context, presetName, merged, { fetchImpl });
+        const saveRes = await PlatformAdapter.savePresetInPlace(context, targetName, merged, { fetchImpl });
+        const finalPresetName = saveRes.name || targetName;
 
-        const binding = store.setBinding('preset', presetName, {
-            sourceUrl: remoteInspection.sourceUrl || store.getBinding('preset', presetName)?.sourceUrl || '',
+        if (Object.keys(currentPreset).length > 0) {
+            store.saveSnapshot('preset', finalPresetName, currentPreset, {
+                name: finalPresetName,
+                previousId: finalPresetName !== presetName ? presetName : '',
+            });
+        }
+
+        const prevBinding = store.getBinding('preset', presetName) || {};
+        if (finalPresetName !== presetName) {
+            if (wasActive) {
+                await PlatformAdapter.activatePreset(context, finalPresetName);
+            }
+            try {
+                await PlatformAdapter.deletePreset(context, presetName, { fetchImpl });
+            } catch {
+                // Keep new preset even if old preset deletion fails
+            }
+            store.removeBinding('preset', presetName);
+            store.clearSnapshot('preset', presetName);
+            for (const charBinding of store.listBoundResources('character')) {
+                if (charBinding.linkedPreset === presetName) {
+                    store.setBinding('character', charBinding.id, { linkedPreset: finalPresetName });
+                }
+            }
+        }
+
+        const binding = store.setBinding('preset', finalPresetName, {
+            ...prevBinding,
+            sourceUrl: remoteInspection.sourceUrl || prevBinding.sourceUrl || '',
             lastHash: remoteInspection.hash,
             remoteHash: remoteInspection.hash,
             lastVersion: remoteInspection.version || '',
@@ -489,8 +564,9 @@ export class UpdateEngine {
         return {
             ok: true,
             type: 'preset',
-            id: presetName,
-            name: presetName,
+            id: finalPresetName,
+            name: finalPresetName,
+            previousName: finalPresetName !== presetName ? presetName : '',
             version: remoteInspection.version || '',
             binding,
             saveResult: saveRes,
@@ -524,13 +600,14 @@ export class UpdateEngine {
             currentBook = null;
         }
 
-        if (currentBook && currentBook.entries) {
-            store.saveSnapshot('worldbook', worldName, currentBook, {
-                name: worldName,
-            });
-        }
+        const remoteName = String(remoteInspection.name || '').trim();
+        const targetName = (preserve.updateName && remoteName) ? remoteName : worldName;
+        const renamed = targetName !== worldName;
 
         const targetBookData = structuredClone(remoteInspection.normalized.bookData);
+        if (renamed || Object.hasOwn(targetBookData, 'name')) {
+            targetBookData.name = targetName;
+        }
 
         if (preserve.mergeKeepLocalOnlyEntries && currentBook?.entries) {
             const remoteComments = new Set(
@@ -552,10 +629,48 @@ export class UpdateEngine {
             }
         }
 
-        const saveRes = await PlatformAdapter.saveWorldbookInPlace(context, worldName, targetBookData, { fetchImpl });
+        const wasGlobalActive = renamed && PlatformAdapter.getGlobalWorldbooks(context).includes(worldName);
+        const boundChars = renamed ? await PlatformAdapter.listCharacters(context) : [];
 
-        const binding = store.setBinding('worldbook', worldName, {
-            sourceUrl: remoteInspection.sourceUrl || store.getBinding('worldbook', worldName)?.sourceUrl || '',
+        const saveRes = await PlatformAdapter.saveWorldbookInPlace(context, targetName, targetBookData, { fetchImpl });
+
+        if (currentBook && currentBook.entries) {
+            store.saveSnapshot('worldbook', targetName, currentBook, {
+                name: targetName,
+                previousId: renamed ? worldName : '',
+            });
+        }
+
+        const prevBinding = store.getBinding('worldbook', worldName) || {};
+        if (renamed) {
+            if (wasGlobalActive) {
+                await PlatformAdapter.toggleGlobalWorldbook(context, targetName, true);
+            }
+            for (const ch of boundChars) {
+                const additional = Array.isArray(ch.worldbookAdditional) ? ch.worldbookAdditional : [];
+                const nextPrimary = ch.worldbookPrimary === worldName ? targetName : ch.worldbookPrimary;
+                const nextAdditional = additional.map(w => (w === worldName ? targetName : w));
+                if (ch.worldbookPrimary === worldName || additional.includes(worldName)) {
+                    await PlatformAdapter.rebindCharacterWorldbooks(
+                        context,
+                        ch.id,
+                        { primary: nextPrimary, additional: nextAdditional },
+                        { fetchImpl }
+                    );
+                }
+            }
+            try {
+                await PlatformAdapter.deleteWorldbook(context, worldName, { fetchImpl });
+            } catch {
+                // Keep updated worldbook even if deleting old name fails
+            }
+            store.removeBinding('worldbook', worldName);
+            store.clearSnapshot('worldbook', worldName);
+        }
+
+        const binding = store.setBinding('worldbook', targetName, {
+            ...prevBinding,
+            sourceUrl: remoteInspection.sourceUrl || prevBinding.sourceUrl || '',
             lastHash: remoteInspection.hash,
             remoteHash: remoteInspection.hash,
             lastUpdatedAt: Date.now(),
@@ -566,8 +681,9 @@ export class UpdateEngine {
         return {
             ok: true,
             type: 'worldbook',
-            id: worldName,
-            name: worldName,
+            id: targetName,
+            name: targetName,
+            previousName: renamed ? worldName : '',
             entryCount: saveRes.entryCount,
             binding,
             saveResult: saveRes,
@@ -589,12 +705,69 @@ export class UpdateEngine {
             throw new Error(`未找到 [${id}] 的本地回滚快照`);
         }
 
+        const restoreId = snap.metadata?.previousId || id;
+        const renamed = restoreId !== id;
+
         if (type === 'character') {
             await PlatformAdapter.saveCharacterInPlace(context, id, snap.payload, { fetchImpl });
         } else if (type === 'preset') {
-            await PlatformAdapter.savePresetInPlace(context, id, snap.payload, { fetchImpl });
+            const pm = context?.getPresetManager?.('openai');
+            const activeName = String(
+                pm?.getSelectedPresetName?.() ||
+                context?.chatCompletionSettings?.preset_settings_openai ||
+                globalThis.oai_settings?.preset_settings_openai ||
+                ''
+            ).trim();
+            const wasActive = renamed && activeName === id;
+            await PlatformAdapter.savePresetInPlace(context, restoreId, snap.payload, { fetchImpl });
+            if (renamed) {
+                if (wasActive) {
+                    await PlatformAdapter.activatePreset(context, restoreId);
+                }
+                const prevBinding = store.getBinding('preset', id);
+                if (prevBinding) {
+                    store.setBinding('preset', restoreId, prevBinding);
+                    store.removeBinding('preset', id);
+                }
+                try {
+                    await PlatformAdapter.deletePreset(context, id, { fetchImpl });
+                } catch {
+                    // Ignore delete error during rollback
+                }
+            }
         } else if (type === 'worldbook') {
-            await PlatformAdapter.saveWorldbookInPlace(context, id, snap.payload, { fetchImpl });
+            const wasGlobalActive = renamed && PlatformAdapter.getGlobalWorldbooks(context).includes(id);
+            const boundChars = renamed ? await PlatformAdapter.listCharacters(context) : [];
+            await PlatformAdapter.saveWorldbookInPlace(context, restoreId, snap.payload, { fetchImpl });
+            if (renamed) {
+                if (wasGlobalActive) {
+                    await PlatformAdapter.toggleGlobalWorldbook(context, restoreId, true);
+                }
+                for (const ch of boundChars) {
+                    const additional = Array.isArray(ch.worldbookAdditional) ? ch.worldbookAdditional : [];
+                    if (ch.worldbookPrimary === id || additional.includes(id)) {
+                        await PlatformAdapter.rebindCharacterWorldbooks(
+                            context,
+                            ch.id,
+                            {
+                                primary: ch.worldbookPrimary === id ? restoreId : ch.worldbookPrimary,
+                                additional: additional.map(w => (w === id ? restoreId : w)),
+                            },
+                            { fetchImpl }
+                        );
+                    }
+                }
+                const prevBinding = store.getBinding('worldbook', id);
+                if (prevBinding) {
+                    store.setBinding('worldbook', restoreId, prevBinding);
+                    store.removeBinding('worldbook', id);
+                }
+                try {
+                    await PlatformAdapter.deleteWorldbook(context, id, { fetchImpl });
+                } catch {
+                    // Ignore delete error during rollback
+                }
+            }
         } else {
             throw new Error(`不支持回滚的资源类型: ${type}`);
         }
@@ -603,7 +776,7 @@ export class UpdateEngine {
         return {
             ok: true,
             type,
-            id,
+            id: restoreId,
             restoredFrom: snap.savedAt,
         };
     }

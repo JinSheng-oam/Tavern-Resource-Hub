@@ -607,6 +607,13 @@
     font-size: 12px;
 }
 
+.trh-char-footer > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* 预设与世界书结构化列表 */
 .trh-resource-list {
     display: flex;
@@ -770,6 +777,13 @@
     color: var(--trh-text-secondary);
 }
 
+.trh-rollback-banner > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .trh-inspector-sections-wrap,
 .trh-staged-panel {
     display: flex;
@@ -821,6 +835,9 @@
 .trh-stat-label {
     font-size: 11px;
     color: var(--trh-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .trh-stat-value {
@@ -846,6 +863,13 @@
     font-size: 12px;
 }
 
+.trh-embedded-book-bar > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* 原地更新确认面板 */
 .trh-mode-switch {
     display: grid;
@@ -862,6 +886,9 @@
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .trh-mode-btn.is-active {
@@ -897,16 +924,23 @@
 
 .trh-checkbox-row {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     font-size: 12.5px;
+    line-height: 1.35;
     color: var(--trh-text-primary);
     cursor: pointer;
 }
 
 .trh-checkbox-row input[type="checkbox"] {
-    margin-top: 3px;
+    flex-shrink: 0;
+    margin: 0;
     accent-color: var(--trh-accent-amber);
+}
+
+.trh-checkbox-row > span {
+    min-width: 0;
+    word-break: break-word;
 }
 
 .trh-staged-footer {
@@ -1087,6 +1121,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.trh-input-row .trh-btn,
+.trh-btn-row .trh-btn {
+    flex-shrink: 0;
 }
 
 .trh-btn-row-end {
@@ -1473,6 +1512,8 @@
     font-size: 11px;
     font-weight: 650;
     line-height: 1.3;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .trh-badge-mint {
@@ -1498,6 +1539,7 @@
     font-family: var(--trh-font-mono);
     font-size: 11px;
     color: var(--trh-text-secondary);
+    white-space: nowrap;
 }
 
 .trh-mono-sub {
@@ -1511,12 +1553,19 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
     padding: 1px 6px;
     border-radius: 4px;
     font-size: 11px;
     background: var(--trh-bg-elevated);
     color: var(--trh-text-secondary);
     border: 1px solid var(--trh-border);
+    white-space: nowrap;
+}
+
+.trh-meta-chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .trh-meta-chip.is-accent {

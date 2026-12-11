@@ -15,14 +15,17 @@ export const DEFAULT_PRESERVE_OPTIONS = {
         preserveHelperVariables: true,
         preserveFirstMessage: false,
         preserveRegexScripts: false,
+        updateName: false,
     },
     preset: {
         protectConnectionFields: true,
         preservePromptToggles: false,
         preserveHelperVariables: true,
+        updateName: false,
     },
     worldbook: {
         mergeKeepLocalOnlyEntries: false,
+        updateName: false,
     },
 };
 
@@ -291,8 +294,11 @@ export class BindingStore {
         return results;
     }
 
-    findBindingByUrl(normalizedUrl, rawUrl = '') {
-        const targets = new Set([normalizedUrl, rawUrl].map(u => String(u || '').trim()).filter(Boolean));
+    findBindingByUrl(normalizedUrl, rawUrl = '', extraUrls = []) {
+        const rawCandidates = Array.isArray(normalizedUrl)
+            ? normalizedUrl
+            : [normalizedUrl, rawUrl, ...extraUrls];
+        const targets = new Set(rawCandidates.map(u => String(u || '').trim()).filter(Boolean));
         if (!targets.size) return null;
         for (const type of ['character', 'preset', 'worldbook']) {
             for (const [id, entry] of Object.entries(this.state.bindings[type] || {})) {

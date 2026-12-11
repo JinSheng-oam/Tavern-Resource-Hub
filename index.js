@@ -29,8 +29,8 @@ function updateLauncherSummary() {
     const boundCount = store.listBoundResources().length;
     const updateCount = store.listBoundResources().filter(b => b.hasUpdate).length;
     sub.textContent = updateCount > 0
-        ? `已绑定 ${boundCount} 个更新源 · 发现 ${updateCount} 个可更新版本`
-        : `已绑定 ${boundCount} 个链接更新源`;
+        ? `已绑 ${boundCount} 个源 · ${updateCount} 个可更新`
+        : `已绑 ${boundCount} 个更新源`;
 }
 
 function mountSettingsLauncher() {
